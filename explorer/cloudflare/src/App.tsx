@@ -108,6 +108,9 @@ export function App() {
   // File Viewer edit mode
   const [fileEditing, setFileEditing] = useState<boolean>(false);
   const [fileEditDirty, setFileEditDirty] = useState<boolean>(false);
+  // Display-only reading progress label (e.g. "[87.9%]") for the path bar.
+  // Kept separate from selectedFile.path so it never leaks into API calls.
+  const [viewerProgressLabel, setViewerProgressLabel] = useState<string | null>(null);
   const fileViewerRef = useRef<FileViewerHandle>(null);
 
   // Return highlight (temporary highlight when navigating back)
@@ -1309,6 +1312,14 @@ export function App() {
     await enterFileSystem(defaultConfiguredMode());
   }, [enterFileSystem]);
 
+  // Clear the progress label when leaving the viewer or switching files;
+  // FileViewer reports the new file's label after restoring its position.
+  useEffect(() => {
+    if (currentScreen !== 'file_viewer') {
+      setViewerProgressLabel(null);
+    }
+  }, [currentScreen, selectedFile?.path]);
+
   // Determine the path to display in navbar
   const getNavbarPath = (): string => {
     if (currentScreen === 'agent') {
@@ -1506,6 +1517,7 @@ export function App() {
     <div className={`explorer-pane ${isDesktop || currentScreen === 'explorer' || currentScreen === 'file_viewer' || currentScreen === 'history' ? '' : 'pane-hidden'}`} key="explorer-pane">
       <Navbar
         currentPath={getNavbarPath()}
+        progressLabel={currentScreen === 'file_viewer' ? viewerProgressLabel : null}
         mode="explorer"
         rootPath={getRootPath()}
         title={currentScreen === 'file_viewer' && selectedFile ? selectedFile.name : undefined}
@@ -1554,6 +1566,7 @@ export function App() {
               localMode={isLocalService(fileService)}
               editing={fileEditing}
               onDirtyChange={setFileEditDirty}
+              onProgressChange={setViewerProgressLabel}
             />
           )}
 

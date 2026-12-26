@@ -185,6 +185,15 @@
   min-width: 0;
 }
 
+.path-bar-progress {
+  font-size: 12px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-left: 6px;
+}
+
 .path-bar-root {
   font-size: 11px;
   font-family: var(--font-mono);

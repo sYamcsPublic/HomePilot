@@ -3,6 +3,7 @@ import { loadAutoScrollSettings } from '../services/AutoScrollSettings';
 import { getSharedPosition, saveSharedPosition } from '../services/SharedPositionStore';
 import { getLocalReadingPosition, saveLocalReadingPosition } from '../services/LocalReadingPositionStore';
 import { GatewayFileSystemService } from '../services/GatewayFileSystemService';
+import { formatProgressLabel } from '../utils/progressLabel';
 
 function computeScrollProgress(el: HTMLDivElement): number {
   const maxScroll = el.scrollHeight - el.clientHeight;
@@ -104,6 +105,8 @@ interface FileViewerProps {
   localMode?: boolean;
   editing?: boolean;
   onDirtyChange?: (dirty: boolean) => void;
+  /** Display-only reading progress label such as "[87.9%]", or null. */
+  onProgressChange?: (label: string | null) => void;
 }
 
 export const FileViewer = React.forwardRef<FileViewerHandle, FileViewerProps>(
@@ -114,11 +117,25 @@ export const FileViewer = React.forwardRef<FileViewerHandle, FileViewerProps>(
     localMode = false,
     editing = false,
     onDirtyChange,
+    onProgressChange,
   }, ref) {
     const viewerRef = useRef<HTMLDivElement>(null);
     const bodyRef = useRef<HTMLPreElement>(null);
     const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const positionRestoredRef = useRef(false);
+    const lastProgressLabelRef = useRef<string | null>(null);
+    const onProgressChangeRef = useRef(onProgressChange);
+    onProgressChangeRef.current = onProgressChange;
+
+    // Notify the parent only when the displayed label actually changes,
+    // so scrolling does not re-render the whole app on every event.
+    const reportProgress = useCallback((progress: number) => {
+      const label = formatProgressLabel(progress);
+      if (label !== lastProgressLabelRef.current) {
+        lastProgressLabelRef.current = label;
+        onProgressChangeRef.current?.(label);
+      }
+    }, []);
 
     // Auto Scroll state
     const autoScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -196,6 +213,8 @@ export const FileViewer = React.forwardRef<FileViewerHandle, FileViewerProps>(
 
     useEffect(() => {
       positionRestoredRef.current = false;
+      lastProgressLabelRef.current = null;
+      onProgressChangeRef.current?.(null);
     }, [filePath, content]);
 
     // ── Auto Scroll Logic ──────────────────────────────────────
@@ -374,6 +393,7 @@ export const FileViewer = React.forwardRef<FileViewerHandle, FileViewerProps>(
       if (!el) return;
 
       const handleScroll = () => {
+        reportProgress(computeScrollProgress(el));
         debouncedSave();
         if (autoScrollEnabledRef.current && !isAutoScrollingRef.current) {
           clearAutoScrollTimer();
@@ -388,7 +408,7 @@ export const FileViewer = React.forwardRef<FileViewerHandle, FileViewerProps>(
           clearTimeout(saveTimerRef.current);
         }
       };
-    }, [debouncedSave, clearAutoScrollTimer, scheduleNextAutoScroll]);
+    }, [debouncedSave, clearAutoScrollTimer, scheduleNextAutoScroll, reportProgress]);
 
     // Restore reading position from the active filesystem's store
     useEffect(() => {
@@ -404,16 +424,18 @@ export const FileViewer = React.forwardRef<FileViewerHandle, FileViewerProps>(
             const maxScroll = el.scrollHeight - el.clientHeight;
             el.scrollTop = savedProgress * maxScroll;
             positionRestoredRef.current = true;
+            reportProgress(computeScrollProgress(el));
           });
           return;
         }
 
         // No saved position — start from top
         positionRestoredRef.current = true;
+        reportProgress(computeScrollProgress(el));
       };
 
       restore();
-    }, [filePath, content, gatewayService, localMode]);
+    }, [filePath, content, gatewayService, localMode, reportProgress]);
 
     // Cleanup on unmount or file change
     useEffect(() => {

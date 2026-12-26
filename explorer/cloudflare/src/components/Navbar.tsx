@@ -6,6 +6,8 @@ export type NavbarMode = 'explorer' | 'agent';
 
 interface NavbarBaseProps {
   currentPath: string;
+  /** Display-only reading progress label such as "[87.9%]". */
+  progressLabel?: string | null;
   mode: NavbarMode;
   rootPath?: string;
   title?: string;
@@ -76,14 +78,19 @@ export const Navbar: React.FC<NavbarProps> = (props) => {
       : 0;
 
     const menuBtnWidth = props.onOpenActionMenu ? 32 : 0;
-    const available = innerWidth - badgeWidth - menuBtnWidth;
+    // Reserve room for the progress label (12px monospace, ~7.2px/char)
+    // so the path truncates instead of pushing the label off-screen.
+    const progressWidth = props.progressLabel
+      ? props.progressLabel.length * 7.2 + 10
+      : 0;
+    const available = innerWidth - badgeWidth - menuBtnWidth - progressWidth;
     if (available <= 0) {
       setDisplayPath(truncatePath(props.currentPath));
       return;
     }
     const result = computeHeadTailPath(props.currentPath, available);
     setDisplayPath(result || props.currentPath);
-  }, [pathBarWidth, props.currentPath, props.rootPath, props.modelId, props.mode]);
+  }, [pathBarWidth, props.currentPath, props.rootPath, props.modelId, props.mode, props.progressLabel]);
 
   if (props.mode === 'explorer') {
     return (
@@ -142,6 +149,9 @@ export const Navbar: React.FC<NavbarProps> = (props) => {
           >
             {displayPath}
           </span>
+          {props.progressLabel && (
+            <span className="path-bar-progress">{props.progressLabel}</span>
+          )}
           {props.onOpenActionMenu && (
             <button
               className="btn-icon path-bar-menu-btn"

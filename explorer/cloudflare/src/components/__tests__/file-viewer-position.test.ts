@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { resolveReadingProgress, persistReadingProgress } from '../FileViewer';
+import { formatProgressLabel } from '../../utils/progressLabel';
 
 const LOCAL_KEY = 'homepilot.localFileViewerPositions';
 const FILE_PATH = '/notes/readme.txt';
@@ -87,5 +88,20 @@ describe('FileViewer 読書位置 (gatewayService なし + localMode = アプリ
     expect(localPositions()).toEqual({});
     expect(gateway.getViewerState).not.toHaveBeenCalled();
     expect(gateway.patchPosition).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('formatProgressLabel（既読割合表示）', () => {
+  it('小数第1位のパーセント表示になる', () => {
+    expect(formatProgressLabel(0)).toBe('[0.0%]');
+    expect(formatProgressLabel(0.879)).toBe('[87.9%]');
+    expect(formatProgressLabel(1)).toBe('[100.0%]');
+  });
+
+  it('範囲外・非有限値は丸めて表示が壊れない', () => {
+    expect(formatProgressLabel(-0.5)).toBe('[0.0%]');
+    expect(formatProgressLabel(1.5)).toBe('[100.0%]');
+    expect(formatProgressLabel(Number.NaN)).toBe('[0.0%]');
   });
 });

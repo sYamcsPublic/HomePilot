@@ -7,6 +7,7 @@ import { HistoryAccess } from "../../services/HistoryAccess";
 import { loadAutoScrollSettings } from "../../services/AutoScrollSettings";
 import { getG2SharedPosition, saveG2SharedPosition } from "../services/g2-shared-position-store";
 import { getLocalReadingPosition, saveLocalReadingPosition } from "../../services/LocalReadingPositionStore";
+import { formatProgressLabel } from "../../utils/progressLabel";
 
 export const G2_VIEWER_LINES = 9;
 export const G2_VIEWER_MAX_WIDTH = 56;
@@ -235,11 +236,16 @@ export class FileViewerPage extends BasePage {
    * Writes are coalesced: rapid scrolls only trigger one store update
    * after 2s of inactivity. Immediate save on deactivate/top/bottom.
    */
-  private saveCurrentPosition(): void {
+  /** Current scroll progress (0.0 ~ 1.0), shared by saving and display. */
+  private currentProgress(): number {
     const maxPosition = Math.max(0, this.wrappedLines.length - G2_VIEWER_LINES);
-    const progress = maxPosition > 0
+    return maxPosition > 0
       ? Math.min(1, Math.max(0, this.scrollPosition / maxPosition))
       : 0;
+  }
+
+  private saveCurrentPosition(): void {
+    const progress = this.currentProgress();
 
     this.pendingPositionSave = { progress };
     if (this.positionSaveTimer === null) {
@@ -368,21 +374,6 @@ export class FileViewerPage extends BasePage {
     }
   }
 
-  /**
-   * Get the range of logical line numbers visible on the current screen.
-   * Returns 1-indexed values for display.
-   */
-  private getVisibleLogicalRange(): { min: number; max: number; total: number } {
-    const end = Math.min(this.scrollPosition + G2_VIEWER_LINES, this.wrappedLines.length);
-    const minLogical = this.wrappedLines.length > 0
-      ? this.wrappedLines[this.scrollPosition].logicalLineIndex + 1
-      : 1;
-    const maxLogical = this.wrappedLines.length > 0
-      ? this.wrappedLines[end - 1].logicalLineIndex + 1
-      : 1;
-    return { min: minLogical, max: maxLogical, total: this.lines.length };
-  }
-
   public render(): PageRenderResult {
     // Agent は自宅PC (gateway) 専用。ローカル接続時はメニューに出さない。
     const menuList = [
@@ -467,9 +458,8 @@ export class FileViewerPage extends BasePage {
       };
     }
     // 通常時: 従来通り 1 つのヘッダー (containerTotalNum = 2)
-    const range = this.getVisibleLogicalRange();
     const scrollMode = this.scrollInverted ? 's' : 'k';
-    const pageIndicator = `[${range.min}-${range.max}/${range.total}]${scrollMode}`;
+    const pageIndicator = `${formatProgressLabel(this.currentProgress())}${scrollMode}`;
 
     const headerProp = new TextContainerProperty({
       containerID: 1,

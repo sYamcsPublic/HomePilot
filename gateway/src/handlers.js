@@ -287,7 +287,27 @@ export async function handleFileWrite(request, response) {
 
 // --- Viewer State ---
 
-const DEFAULT_VIEWER_STATE = { version: 1, positions: {}, history: [] };
+// Always hand out a fresh object: callers mutate positions/history in place,
+// so sharing a module-level default would leak one request's data into the
+// next fallback.
+function defaultViewerState() {
+  return { version: 1, positions: {}, history: [] };
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+// A state file that parses but has the wrong shape (e.g. {"version":1} with
+// no positions/history) is just as unusable as broken JSON: the PATCH
+// handlers would throw on it. Treat it as corrupt so it gets quarantined
+// instead of crashing or being silently overwritten.
+function isValidViewerState(parsed) {
+  if (!isPlainObject(parsed) || parsed.version !== 1) return false;
+  if (!isPlainObject(parsed.positions) || !Array.isArray(parsed.history)) return false;
+  if (!Object.values(parsed.positions).every(isPlainObject)) return false;
+  return parsed.history.every((entry) => isPlainObject(entry) && typeof entry.path === 'string');
+}
 
 async function ensureViewerStateDir() {
   const dir = dirname(CONFIG.VIEWER_STATE_FILE);
@@ -310,6 +330,32 @@ function viewerStateReadPaths() {
   return [CONFIG.VIEWER_STATE_FILE, CONFIG.LEGACY_VIEWER_STATE_FILE];
 }
 
+// Move a corrupt state file aside instead of letting the next save overwrite
+// it, so the original bytes survive for manual recovery. Only the current
+// location is quarantined: the legacy file inside ROOT_PATH is never renamed,
+// deleted or otherwise touched (see config.js), so a corrupt legacy file is
+// only logged. A failed quarantine must never take the Gateway down.
+async function quarantineCorruptViewerState(filePath, reason) {
+  if (filePath === CONFIG.LEGACY_VIEWER_STATE_FILE) {
+    console.warn(
+      `[ViewerState] Legacy state file ${filePath} is unusable (${reason}); leaving it untouched`,
+    );
+    return;
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const quarantinePath = join(dirname(filePath), `.HomePilotViewerState.corrupt-${stamp}.json`);
+  try {
+    await rename(filePath, quarantinePath);
+    console.warn(
+      `[ViewerState] State file ${filePath} is unusable (${reason}); moved aside to ${quarantinePath}`,
+    );
+  } catch (error) {
+    console.warn(
+      `[ViewerState] State file ${filePath} is unusable (${reason}) and could not be moved aside: ${error.message}`,
+    );
+  }
+}
+
 async function readViewerState() {
   for (const filePath of viewerStateReadPaths()) {
     let raw;
@@ -319,7 +365,20 @@ async function readViewerState() {
       // Only a missing file falls through to the next candidate. A file that is
       // present but unreadable keeps the original "reset to default" behaviour.
       if (error.code === 'ENOENT') continue;
-      return { ...DEFAULT_VIEWER_STATE };
+      console.warn(`[ViewerState] Could not read ${filePath}: ${error.message}`);
+      return defaultViewerState();
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      await quarantineCorruptViewerState(filePath, 'invalid JSON');
+      continue;
+    }
+    if (!isValidViewerState(parsed)) {
+      await quarantineCorruptViewerState(filePath, 'unexpected version or shape');
+      continue;
     }
 
     if (filePath === CONFIG.LEGACY_VIEWER_STATE_FILE && !legacyViewerStateLogged) {
@@ -328,29 +387,48 @@ async function readViewerState() {
         `[ViewerState] Migrating from ${CONFIG.LEGACY_VIEWER_STATE_FILE} to ${CONFIG.VIEWER_STATE_FILE}`,
       );
     }
-
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && parsed.version === 1) {
-        return parsed;
-      }
-    } catch {
-      // fall through to the default below
-    }
-    return { ...DEFAULT_VIEWER_STATE };
+    return parsed;
   }
 
-  return { ...DEFAULT_VIEWER_STATE };
+  return defaultViewerState();
 }
 
 async function writeViewerState(state) {
   await ensureViewerStateDir();
   const data = JSON.stringify(state, null, 2);
-  await writeFile(CONFIG.VIEWER_STATE_FILE, data, 'utf-8');
+  // Write to a temporary file in the same directory and rename it over the
+  // state file, so an interrupted write can never leave a truncated JSON
+  // behind. rename() replaces an existing file atomically on both Windows
+  // and POSIX (same approach as the upload handler). On failure the original
+  // file is left untouched and the temporary file is cleaned up.
+  const tmpPath = `${CONFIG.VIEWER_STATE_FILE}.tmp-${process.pid}-${randomUUID()}`;
+  try {
+    await writeFile(tmpPath, data, 'utf-8');
+    await rename(tmpPath, CONFIG.VIEWER_STATE_FILE);
+  } catch (error) {
+    await unlink(tmpPath).catch(() => {});
+    throw error;
+  }
+}
+
+// Serialize every read-modify-write of the viewer state. Without this, two
+// PATCHes running at the same time (e.g. glasses and phone) can each read the
+// same state and the later save silently discards the earlier change.
+let viewerStateQueue = Promise.resolve();
+
+function withViewerStateLock(task) {
+  const run = viewerStateQueue.then(task);
+  // Keep the queue alive even when a task rejects; the caller still sees the
+  // rejection through `run`.
+  viewerStateQueue = run.then(
+    () => {},
+    () => {},
+  );
+  return run;
 }
 
 export async function handleViewerStateGet(_request, response) {
-  const state = await readViewerState();
+  const state = await withViewerStateLock(() => readViewerState());
   json(response, 200, state);
 }
 
@@ -378,12 +456,14 @@ export async function handleViewerStatePatchPosition(request, response) {
     return errorResponse(response, 400, 'INVALID_REQUEST', 'updatedAt is required.');
   }
 
-  const state = await readViewerState();
-  const existing = state.positions[filePath];
-  if (!existing || existing.updatedAt < updatedAt) {
-    state.positions[filePath] = { progress, updatedAt };
-    await writeViewerState(state);
-  }
+  await withViewerStateLock(async () => {
+    const state = await readViewerState();
+    const existing = state.positions[filePath];
+    if (!existing || existing.updatedAt < updatedAt) {
+      state.positions[filePath] = { progress, updatedAt };
+      await writeViewerState(state);
+    }
+  });
 
   json(response, 200, { ok: true });
 }
@@ -409,20 +489,22 @@ export async function handleViewerStatePatchHistory(request, response) {
     return errorResponse(response, 400, 'INVALID_REQUEST', 'lastViewedAt is required.');
   }
 
-  const state = await readViewerState();
+  await withViewerStateLock(async () => {
+    const state = await readViewerState();
 
-  // Remove existing entry for this path (if any)
-  state.history = state.history.filter((e) => e.path !== filePath);
+    // Remove existing entry for this path (if any)
+    state.history = state.history.filter((e) => e.path !== filePath);
 
-  // Add to front
-  state.history.unshift({ path: filePath, lastViewedAt });
+    // Add to front
+    state.history.unshift({ path: filePath, lastViewedAt });
 
-  // Enforce max entries
-  if (state.history.length > CONFIG.MAX_HISTORY_ENTRIES) {
-    state.history = state.history.slice(0, CONFIG.MAX_HISTORY_ENTRIES);
-  }
+    // Enforce max entries
+    if (state.history.length > CONFIG.MAX_HISTORY_ENTRIES) {
+      state.history = state.history.slice(0, CONFIG.MAX_HISTORY_ENTRIES);
+    }
 
-  await writeViewerState(state);
+    await writeViewerState(state);
+  });
   json(response, 200, { ok: true });
 }
 
@@ -432,13 +514,15 @@ export async function handleViewerStateDeleteHistory(request, response, url) {
     return errorResponse(response, 400, 'INVALID_REQUEST', "The 'path' query parameter is required.");
   }
 
-  const state = await readViewerState();
-  const before = state.history.length;
-  state.history = state.history.filter((e) => e.path !== filePath);
+  await withViewerStateLock(async () => {
+    const state = await readViewerState();
+    const before = state.history.length;
+    state.history = state.history.filter((e) => e.path !== filePath);
 
-  if (state.history.length !== before) {
-    await writeViewerState(state);
-  }
+    if (state.history.length !== before) {
+      await writeViewerState(state);
+    }
+  });
 
   json(response, 200, { ok: true });
 }

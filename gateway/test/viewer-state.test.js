@@ -1,6 +1,6 @@
 import { test, before, after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, realpath } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -270,6 +270,129 @@ describe('Migration from the legacy state file inside ROOT_PATH', () => {
       observed.history.map((entry) => entry.path),
       ['C:\\hp1\\new.txt', 'C:\\hp1\\old.txt'],
     );
+  });
+});
+
+describe('Corrupt viewer state protection', () => {
+  async function makeDirs() {
+    const corruptRoot = await realpath(await mkdtemp(join(tmpdir(), 'homepilot-corrupt-root-')));
+    const corruptStateDir = await realpath(await mkdtemp(join(tmpdir(), 'homepilot-corrupt-state-')));
+    return { corruptRoot, corruptStateDir };
+  }
+
+  async function corruptFilesIn(dir) {
+    return (await readdir(dir)).filter((name) => name.includes('.corrupt-'));
+  }
+
+  it('quarantines a broken state file and falls back to the legacy data', async () => {
+    const { corruptRoot, corruptStateDir } = await makeDirs();
+    try {
+      await writeFile(join(corruptStateDir, '.HomePilotViewerState.json'), '{"version":1,"hist', 'utf-8');
+      await writeFile(
+        join(corruptRoot, '.HomePilotViewerState.json'),
+        JSON.stringify({
+          version: 1,
+          positions: { 'C:\\hp1\\old.txt': { progress: 0.5, updatedAt: 10 } },
+          history: [{ path: 'C:\\hp1\\old.txt', lastViewedAt: 20 }],
+        }),
+        'utf-8',
+      );
+
+      const out = runInChild(corruptRoot, corruptStateDir, [
+        { op: 'get' },
+        { op: 'patchHistory', path: 'C:\\hp1\\new.txt', at: 30 },
+      ]);
+
+      assert.equal(out.results[0].status, 200);
+      const observed = JSON.parse(out.results[0].body);
+      assert.deepEqual(observed.history, [{ path: 'C:\\hp1\\old.txt', lastViewedAt: 20 }]);
+
+      // The broken bytes survive in a quarantine file instead of being
+      // overwritten by the next save.
+      const quarantined = await corruptFilesIn(corruptStateDir);
+      assert.equal(quarantined.length, 1);
+      assert.equal(
+        await readFile(join(corruptStateDir, quarantined[0]), 'utf-8'),
+        '{"version":1,"hist',
+      );
+
+      const saved = JSON.parse(await readFile(join(corruptStateDir, '.HomePilotViewerState.json'), 'utf-8'));
+      assert.deepEqual(
+        saved.history.map((entry) => entry.path),
+        ['C:\\hp1\\new.txt', 'C:\\hp1\\old.txt'],
+      );
+      assert.deepEqual(saved.positions['C:\\hp1\\old.txt'], { progress: 0.5, updatedAt: 10 });
+    } finally {
+      await rm(corruptRoot, { recursive: true, force: true });
+      await rm(corruptStateDir, { recursive: true, force: true });
+    }
+  });
+
+  it('quarantines version mismatches and wrong shapes, then saves normally', async () => {
+    for (const broken of ['{"version":2,"positions":{},"history":[]}', '{"version":1}']) {
+      const { corruptRoot, corruptStateDir } = await makeDirs();
+      try {
+        await writeFile(join(corruptStateDir, '.HomePilotViewerState.json'), broken, 'utf-8');
+
+        const out = runInChild(corruptRoot, corruptStateDir, [
+          { op: 'get' },
+          { op: 'patchPosition', path: 'C:\\hp1\\a.txt', progress: 0.25, at: 40 },
+        ]);
+
+        assert.equal(out.results[0].status, 200);
+        assert.deepEqual(JSON.parse(out.results[0].body), { version: 1, positions: {}, history: [] });
+        assert.equal(out.results[1].status, 200);
+        assert.equal((await corruptFilesIn(corruptStateDir)).length, 1);
+
+        const saved = JSON.parse(await readFile(join(corruptStateDir, '.HomePilotViewerState.json'), 'utf-8'));
+        assert.deepEqual(saved.positions['C:\\hp1\\a.txt'], { progress: 0.25, updatedAt: 40 });
+      } finally {
+        await rm(corruptRoot, { recursive: true, force: true });
+        await rm(corruptStateDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('leaves a corrupt legacy file untouched', async () => {
+    const { corruptRoot, corruptStateDir } = await makeDirs();
+    try {
+      const legacyPath = join(corruptRoot, '.HomePilotViewerState.json');
+      await writeFile(legacyPath, 'not json at all', 'utf-8');
+
+      const out = runInChild(corruptRoot, corruptStateDir, [
+        { op: 'get' },
+        { op: 'patchHistory', path: 'C:\\hp1\\fresh.txt', at: 50 },
+      ]);
+
+      assert.equal(out.results[0].status, 200);
+      assert.deepEqual(JSON.parse(out.results[0].body), { version: 1, positions: {}, history: [] });
+      // The legacy file is never renamed or deleted, even when corrupt.
+      assert.equal(await readFile(legacyPath, 'utf-8'), 'not json at all');
+      assert.deepEqual(await corruptFilesIn(corruptRoot), []);
+    } finally {
+      await rm(corruptRoot, { recursive: true, force: true });
+      await rm(corruptStateDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps every change when PATCHes run concurrently', async () => {
+    await Promise.all([
+      patchHistory('C:\\hp1\\concurrent-a.txt', 100),
+      patchPosition('C:\\hp1\\concurrent-b.txt', 0.75, 100),
+      patchHistory('C:\\hp1\\concurrent-c.txt', 100),
+    ]);
+
+    const state = JSON.parse(await readFile(config.CONFIG.VIEWER_STATE_FILE, 'utf-8'));
+    const paths = state.history.map((entry) => entry.path);
+    assert.ok(paths.includes('C:\\hp1\\concurrent-a.txt'));
+    assert.ok(paths.includes('C:\\hp1\\concurrent-c.txt'));
+    assert.deepEqual(state.positions['C:\\hp1\\concurrent-b.txt'], { progress: 0.75, updatedAt: 100 });
+  });
+
+  it('does not leave temporary files behind after saving', async () => {
+    await patchHistory('C:\\hp1\\atomic.txt', 200);
+    const leftovers = (await readdir(stateDir)).filter((name) => name.includes('.tmp-'));
+    assert.deepEqual(leftovers, []);
   });
 });
 

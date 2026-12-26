@@ -50,7 +50,30 @@ describe('FileViewerPage header (通常時)', () => {
     ]);
     expect(contentOf(result, 'viewer_header')).toContain('[Viewer]');
     expect(contentOf(result, 'viewer_header')).toContain('C:\\hp1\\temp\\aaa.txt');
-    expect(contentOf(result, 'viewer_header')).toContain(`[1-9/${TOTAL_LINES}]k`);
+    expect(contentOf(result, 'viewer_header')).toContain('[0.0%]k');
+  });
+
+  it('スクロール位置に応じた既読割合を表示する', () => {
+    const { page, internal } = makePage();
+    const maxPosition = internal.wrappedLines.length - 9;
+
+    internal.scrollPosition = Math.floor(maxPosition / 2);
+    expect(contentOf(page.render(), 'viewer_header')).toMatch(/\[\d+\.\d%\]k/);
+
+    internal.scrollPosition = maxPosition;
+    expect(contentOf(page.render(), 'viewer_header')).toContain('[100.0%]k');
+  });
+
+  it('短いファイル・空ファイルでも [0.0%] と表示され壊れない', () => {
+    const { page, internal } = makePage();
+    internal.lines = ['only line'];
+    internal.buildWrappedLines();
+    internal.scrollPosition = 0;
+    expect(contentOf(page.render(), 'viewer_header')).toContain('[0.0%]k');
+
+    internal.lines = [''];
+    internal.buildWrappedLines();
+    expect(contentOf(page.render(), 'viewer_header')).toContain('[0.0%]k');
   });
 
   it('ヘッダー位置は従来通り (4, 2, 572x28)', () => {
