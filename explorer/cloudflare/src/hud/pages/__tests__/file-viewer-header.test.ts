@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { FileViewerPage, G2_VIEWER_MAX_WIDTH } from '../file-viewer-page';
 import type { PageRenderResult } from '../../page-manager';
 import type { TextContainerProperty } from '@evenrealities/even_hub_sdk';
@@ -251,5 +251,127 @@ describe('ファイル末尾到達による自動停止', () => {
     const result = page.render();
     expect(result.containerTotalNum).toBe(2);
     expect(contentOf(result, 'viewer_header')).toContain('[Viewer]');
+  });
+});
+
+describe('ファイルを開いたときに自動スクロール（グラス）', () => {
+  const LONG_TEXT = Array.from({ length: TOTAL_LINES }, (_, i) => `line ${i}`).join('\n');
+
+  function installSettings(autoStartOnOpen: boolean) {
+    const store = new Map<string, string>();
+    store.set(
+      'homepilot.autoScroll',
+      JSON.stringify({ interval: 40, amount: 'large', autoStartOnOpen }),
+    );
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
+      setItem: (key: string, value: string) => {
+        store.set(key, String(value));
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+      clear: () => {
+        store.clear();
+      },
+    };
+  }
+
+  function makeLoadPage(readFile: () => Promise<string>) {
+    const file: FileSystemItem = {
+      id: '/notes/long.txt',
+      name: 'long.txt',
+      type: 'file',
+      path: '/notes/long.txt',
+    };
+    const page = new FileViewerPage(file, { readFile } as any, async () => true);
+    const internal = page as unknown as Record<string, any>;
+    // PageManager.init() が通常設定するコールバック
+    internal.notifyStatus = () => undefined;
+    internal.renderPage = async () => undefined;
+    return { page, internal };
+  }
+
+  beforeEach(() => {
+    installSettings(false);
+  });
+
+  it('設定「する」なら読み込み後に開始し、タップで停止できる', async () => {
+    installSettings(true);
+    const { page, internal } = makeLoadPage(async () => LONG_TEXT);
+
+    await internal.loadFileContent();
+
+    expect(internal.autoScrollEnabled).toBe(true);
+    expect(internal.autoScrollIndicator).toBe('40');
+    expect(page.render().containerTotalNum).toBe(3);
+
+    await page.onClick();
+    expect(internal.autoScrollEnabled).toBe(false);
+    expect(page.render().containerTotalNum).toBe(2);
+  });
+
+  it('設定「しない」なら従来どおりタップ開始', async () => {
+    installSettings(false);
+    const { page, internal } = makeLoadPage(async () => LONG_TEXT);
+
+    await internal.loadFileContent();
+    expect(internal.autoScrollEnabled).toBe(false);
+
+    await page.onClick();
+    expect(internal.autoScrollEnabled).toBe(true);
+  });
+
+  it('短いファイル・空ファイルでは開始しない', async () => {
+    installSettings(true);
+
+    const short = makeLoadPage(async () => 'only line');
+    await short.internal.loadFileContent();
+    expect(short.internal.autoScrollEnabled).toBe(false);
+
+    const empty = makeLoadPage(async () => '');
+    await empty.internal.loadFileContent();
+    expect(empty.internal.autoScrollEnabled).toBe(false);
+  });
+
+  it('末尾位置では開始しない', async () => {
+    installSettings(true);
+    const { internal } = makeLoadPage(async () => LONG_TEXT);
+    await internal.loadFileContent();
+    expect(internal.autoScrollEnabled).toBe(true);
+
+    // 末尾へ移動して再判定しても開始状態を維持しない
+    internal.scrollPosition = internal.wrappedLines.length - 9;
+    internal.maybeAutoStartOnOpen();
+    expect(internal.autoScrollEnabled).toBe(false);
+  });
+
+  it('読み込み失敗では開始せず、実行中なら停止する', async () => {
+    installSettings(true);
+    let fail = false;
+    const { internal } = makeLoadPage(async () => {
+      if (fail) throw new Error('offline');
+      return LONG_TEXT;
+    });
+
+    await internal.loadFileContent();
+    expect(internal.autoScrollEnabled).toBe(true);
+
+    fail = true;
+    await internal.loadFileContent();
+    expect(internal.autoScrollEnabled).toBe(false);
+    expect(internal.loadSucceeded).toBe(false);
+  });
+
+  it('再読み込みでも自動開始する', async () => {
+    installSettings(true);
+    const { page, internal } = makeLoadPage(async () => LONG_TEXT);
+
+    await internal.loadFileContent();
+    await page.onClick();
+    expect(internal.autoScrollEnabled).toBe(false);
+
+    await page.onMenuItemClick('refresh');
+    expect(internal.autoScrollEnabled).toBe(true);
   });
 });

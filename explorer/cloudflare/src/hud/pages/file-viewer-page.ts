@@ -8,6 +8,7 @@ import { loadAutoScrollSettings } from "../../services/AutoScrollSettings";
 import { getG2SharedPosition, saveG2SharedPosition } from "../services/g2-shared-position-store";
 import { getLocalReadingPosition, saveLocalReadingPosition } from "../../services/LocalReadingPositionStore";
 import { formatProgressLabel } from "../../utils/progressLabel";
+import { buildWidgetTexts, saveWidgetTexts } from "../widget-text";
 
 export const G2_VIEWER_LINES = 9;
 export const G2_VIEWER_MAX_WIDTH = 56;
@@ -105,6 +106,11 @@ export class FileViewerPage extends BasePage {
   private wrappedLines: WrappedLine[] = [];
   private scrollPosition: number = 0;
   private scrollInverted: boolean = false;
+  // Dashboard widget: only a successfully loaded body may overwrite the
+  // saved widget text, and only when the visible 9 lines actually change
+  // (the ~400ms auto-scroll tick re-renders without saving).
+  private loadSucceeded: boolean = false;
+  private lastWidgetBodyText: string | null = null;
 
   // Debounced shared position save (prevents excessive Gateway PATCH on every scroll)
   private positionSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -207,12 +213,21 @@ export class FileViewerPage extends BasePage {
       } else {
         this.scrollPosition = 0;
       }
+      this.loadSucceeded = true;
       this.notifyStatus(`Loaded ${this.lines.length} lines`);
       if (this.renderPage) {
         await this.renderPage();
       }
+      this.maybeAutoStartOnOpen();
+      this.saveWidgetTextIfChanged();
       this.notifyState();
     } catch (e: any) {
+      // Keep the previous widget text: an error body must not overwrite it,
+      // and scrolling the error display must not save it either.
+      this.loadSucceeded = false;
+      if (this.autoScrollEnabled) {
+        this.stopAutoScroll();
+      }
       this.content = `Error reading file: ${e.message}`;
       this.lines = [this.content];
       this.scrollPosition = 0;
@@ -374,6 +389,36 @@ export class FileViewerPage extends BasePage {
     }
   }
 
+  /** The 9 lines currently shown on the glasses. */
+  private visibleBodyText(): string {
+    const end = Math.min(this.scrollPosition + G2_VIEWER_LINES, this.wrappedLines.length);
+    return this.wrappedLines
+      .slice(this.scrollPosition, end)
+      .map((wl) => wl.text)
+      .join("\n");
+  }
+
+  /**
+   * Save the visible body to the dashboard widget (SDK localStorage).
+   * Called after load, manual/auto scroll steps and top/bottom jumps;
+   * a no-op when the body is unchanged, so countdown re-renders and
+   * repeated jumps to the same position never write. Failures are
+   * logged only — reading must not stop because the widget save failed.
+   */
+  private saveWidgetTextIfChanged(): void {
+    if (!this.loadSucceeded) return;
+    const bodyText = this.visibleBodyText();
+    if (bodyText === this.lastWidgetBodyText) return;
+    const bridge = this.bridge as
+      | { setLocalStorage(key: string, value: string): Promise<boolean> }
+      | undefined;
+    if (!bridge || typeof bridge.setLocalStorage !== "function") return;
+    this.lastWidgetBodyText = bodyText;
+    saveWidgetTexts(bridge, buildWidgetTexts(bodyText)).catch((e: unknown) => {
+      console.log("[G2 Widget] save failed:", e instanceof Error ? e.message : String(e));
+    });
+  }
+
   public render(): PageRenderResult {
     // Agent は自宅PC (gateway) 専用。ローカル接続時はメニューに出さない。
     const menuList = [
@@ -391,9 +436,7 @@ export class FileViewerPage extends BasePage {
     this.addHomeMenuItem(menuList);
     const menuObject = { menuList };
 
-    const end = Math.min(this.scrollPosition + G2_VIEWER_LINES, this.wrappedLines.length);
-    const visibleLines = this.wrappedLines.slice(this.scrollPosition, end);
-    const bodyText = visibleLines.map((wl) => wl.text).join("\n");
+    const bodyText = this.visibleBodyText();
 
     const bodyProp = new TextContainerProperty({
       containerID: 2,
@@ -579,6 +622,7 @@ export class FileViewerPage extends BasePage {
       const maxPosition = Math.max(0, this.wrappedLines.length - G2_VIEWER_LINES);
       this.scrollPosition = Math.min(this.scrollPosition + VIEWER_SCROLL_STEP, maxPosition);
       this.saveCurrentPosition();
+      this.saveWidgetTextIfChanged();
 
       // Reset countdown for next scroll
       const settings = loadAutoScrollSettings();
@@ -611,6 +655,37 @@ export class FileViewerPage extends BasePage {
     console.log(`[G2 AutoScroll] STOPPED`);
   }
 
+  private startAutoScroll(): void {
+    this.autoScrollEnabled = true;
+    const settings = loadAutoScrollSettings();
+    this.autoScrollRemainingMs = settings.interval * 1000;
+    this.autoScrollLastTickTime = Date.now();
+    this.autoScrollIndicator = String(settings.interval);
+    this.onAutoTickChanged?.();
+    if (this.renderPage) {
+      console.log("[G2-VIEWER-DEBUG] renderPage call (startAutoScroll -> AUTO)");
+      this.renderPage();
+    }
+    console.log(`[G2 AutoScroll] STARTED interval=${settings.interval}s`);
+  }
+
+  /**
+   * 「ファイルを開いたときに自動スクロール」が「する」のときだけ、
+   * 読み込み成功・既読位置復元・描画の後に自動開始する。
+   * 末尾・短いファイル・空ファイルでは開始しない。
+   * 再読み込み (refresh) も loadFileContent を通るため対象になる。
+   */
+  private maybeAutoStartOnOpen(): void {
+    if (!loadAutoScrollSettings().autoStartOnOpen) return;
+    if (this.isAtEnd()) {
+      if (this.autoScrollEnabled) {
+        this.stopAutoScroll();
+      }
+      return;
+    }
+    this.startAutoScroll();
+  }
+
   private toggleAutoScroll(): void {
     console.log(
       "[G2-VIEWER-DEBUG] toggleAutoScroll BEFORE:",
@@ -623,17 +698,7 @@ export class FileViewerPage extends BasePage {
     if (this.autoScrollEnabled) {
       this.stopAutoScroll();
     } else {
-      this.autoScrollEnabled = true;
-      const settings = loadAutoScrollSettings();
-      this.autoScrollRemainingMs = settings.interval * 1000;
-      this.autoScrollLastTickTime = Date.now();
-      this.autoScrollIndicator = String(settings.interval);
-      this.onAutoTickChanged?.();
-      if (this.renderPage) {
-        console.log("[G2-VIEWER-DEBUG] renderPage call (toggleAutoScroll -> AUTO)");
-        this.renderPage();
-      }
-      console.log(`[G2 AutoScroll] STARTED interval=${settings.interval}s`);
+      this.startAutoScroll();
     }
     console.log(
       "[G2-VIEWER-DEBUG] toggleAutoScroll AFTER:",
@@ -663,6 +728,7 @@ export class FileViewerPage extends BasePage {
           Math.max(0, this.wrappedLines.length - G2_VIEWER_LINES),
         );
         this.saveCurrentPosition();
+        this.saveWidgetTextIfChanged();
         this.resetAutoScrollTimer();
         if (this.renderPage) await this.renderPage();
       }
@@ -670,6 +736,7 @@ export class FileViewerPage extends BasePage {
       if (this.scrollPosition > 0) {
         this.scrollPosition = Math.max(this.scrollPosition - VIEWER_SCROLL_STEP, 0);
         this.saveCurrentPosition();
+        this.saveWidgetTextIfChanged();
         this.resetAutoScrollTimer();
         if (this.renderPage) await this.renderPage();
       }
@@ -684,6 +751,7 @@ export class FileViewerPage extends BasePage {
       if (this.scrollPosition > 0) {
         this.scrollPosition = Math.max(this.scrollPosition - VIEWER_SCROLL_STEP, 0);
         this.saveCurrentPosition();
+        this.saveWidgetTextIfChanged();
         this.resetAutoScrollTimer();
         if (this.renderPage) await this.renderPage();
       }
@@ -694,6 +762,7 @@ export class FileViewerPage extends BasePage {
           Math.max(0, this.wrappedLines.length - G2_VIEWER_LINES),
         );
         this.saveCurrentPosition();
+        this.saveWidgetTextIfChanged();
         this.resetAutoScrollTimer();
         if (this.renderPage) await this.renderPage();
       }
@@ -762,12 +831,14 @@ export class FileViewerPage extends BasePage {
         // (stale position, or nothing if the debounce already fired).
         this.saveCurrentPosition();
         this.flushPositionSave();
+        this.saveWidgetTextIfChanged();
         if (this.renderPage) await this.renderPage();
         break;
       case "bottom":
         this.scrollPosition = Math.max(0, this.wrappedLines.length - G2_VIEWER_LINES);
         this.saveCurrentPosition();
         this.flushPositionSave();
+        this.saveWidgetTextIfChanged();
         if (this.renderPage) await this.renderPage();
         break;
       case "scrollInvert":

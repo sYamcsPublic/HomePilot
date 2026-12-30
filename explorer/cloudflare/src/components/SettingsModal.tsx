@@ -29,8 +29,10 @@ import {
 import {
   loadG2StartupScreen,
   saveG2StartupScreen,
-  G2StartupScreen,
-} from '../services/G2StartupScreenSettings';
+  loadPwaStartupScreen,
+  savePwaStartupScreen,
+  StartupScreen,
+} from '../services/StartupScreenSettings';
 import {
   loadColorTheme,
   saveColorTheme,
@@ -48,7 +50,37 @@ interface SettingsModalProps {
   g2RuntimeState: G2RuntimeState;
   onStartG2Runtime: () => void;
   onStopG2Runtime: () => void;
+  onClearWidgetText: () => Promise<boolean>;
 }
+
+const STARTUP_SCREEN_OPTIONS: { value: StartupScreen; label: string }[] = [
+  { value: 'home', label: 'ホーム' },
+  { value: 'explorer', label: 'エクスプローラー' },
+  { value: 'agent', label: 'エージェント' },
+  { value: 'history', label: '履歴' },
+  { value: 'lastFile', label: '最後に閲覧したファイル' },
+];
+
+const StartupScreenRadioGroup: React.FC<{
+  name: string;
+  value: StartupScreen;
+  onChange: (screen: StartupScreen) => void;
+}> = ({ name, value, onChange }) => (
+  <div className="settings-radio-group settings-radio-group-vertical">
+    {STARTUP_SCREEN_OPTIONS.map((opt) => (
+      <label key={opt.value} className="settings-radio">
+        <input
+          type="radio"
+          name={name}
+          value={opt.value}
+          checked={value === opt.value}
+          onChange={() => onChange(opt.value)}
+        />
+        <span>{opt.label}</span>
+      </label>
+    ))}
+  </div>
+);
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
@@ -58,6 +90,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   g2RuntimeState,
   onStartG2Runtime,
   onStopG2Runtime,
+  onClearWidgetText,
 }) => {
   const [config, setConfig] = useState<ConnectionConfig | null>(null);
   const [showQRScanner, setShowQRScanner] = useState<boolean>(false);
@@ -66,8 +99,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [copied, setCopied] = useState<boolean>(false);
   const [connected, setConnected] = useState<boolean>(false);
   const [autoScrollSettings, setAutoScrollSettings] = useState<AutoScrollSettings>(() => loadAutoScrollSettings());
-  const [g2StartupScreen, setG2StartupScreen] = useState<G2StartupScreen>(() => loadG2StartupScreen());
+  const [g2StartupScreen, setG2StartupScreen] = useState<StartupScreen>(() => loadG2StartupScreen());
+  const [pwaStartupScreen, setPwaStartupScreen] = useState<StartupScreen>(() => loadPwaStartupScreen());
   const [colorTheme, setColorTheme] = useState<ColorTheme>(() => loadColorTheme());
+  const [clearingWidgetText, setClearingWidgetText] = useState<boolean>(false);
+  const [widgetTextCleared, setWidgetTextCleared] = useState<boolean>(false);
   const pasteInputRef = useRef<HTMLTextAreaElement>(null);
 
   // ストレージ表示: A/B は同期で localStorage を読む、C のみ非同期。
@@ -98,6 +134,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setPasteText('');
       setCopied(false);
       setShowQRScanner(false);
+      setAutoScrollSettings(loadAutoScrollSettings());
+      setG2StartupScreen(loadG2StartupScreen());
+      setPwaStartupScreen(loadPwaStartupScreen());
     }
   }, [isOpen]);
 
@@ -185,6 +224,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     onReconnect();
   }, [onReconnect]);
 
+  // 保存のみ。開いているファイルへは即適用せず、次に開いたときから反映する。
+  const handleAutoScrollAutoStartChange = useCallback((autoStartOnOpen: boolean) => {
+    const newSettings = { ...autoScrollSettings, autoStartOnOpen };
+    setAutoScrollSettings(newSettings);
+    saveAutoScrollSettings(newSettings);
+  }, [autoScrollSettings]);
+
   const handleAutoScrollIntervalChange = useCallback((interval: AutoScrollInterval) => {
     const newSettings = { ...autoScrollSettings, interval };
     setAutoScrollSettings(newSettings);
@@ -197,10 +243,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     saveAutoScrollSettings(newSettings);
   }, [autoScrollSettings]);
 
-  const handleG2StartupScreenChange = useCallback((screen: G2StartupScreen) => {
+  const handleG2StartupScreenChange = useCallback((screen: StartupScreen) => {
     setG2StartupScreen(screen);
     saveG2StartupScreen(screen);
   }, []);
+
+  // 保存のみ。その場では遷移せず、次回PWAを開いたときに反映する。
+  const handlePwaStartupScreenChange = useCallback((screen: StartupScreen) => {
+    setPwaStartupScreen(screen);
+    savePwaStartupScreen(screen);
+  }, []);
+
+  const handleClearWidgetText = useCallback(async () => {
+    const confirmed = window.confirm(
+      'Clear the dashboard widget text?\nダッシュボードに残っている本文を消して、案内文へ戻します。',
+    );
+    if (!confirmed) return;
+    setClearingWidgetText(true);
+    setWidgetTextCleared(false);
+    try {
+      const cleared = await onClearWidgetText();
+      if (cleared) {
+        setWidgetTextCleared(true);
+      } else {
+        setError('Evenアプリ内から操作してください。');
+      }
+    } catch {
+      setError('ウィジェット本文の削除に失敗しました。');
+    } finally {
+      setClearingWidgetText(false);
+    }
+  }, [onClearWidgetText]);
 
   const handleColorThemeChange = useCallback((theme: ColorTheme) => {
     setColorTheme(theme);
@@ -350,31 +423,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* Storage usage (Local FileSystem / browser estimate) */}
           <StorageSection info={{ ...localUsage, siteUsageBytes }} />
 
+          {/* PWA Startup Screen */}
+          <section className="settings-section">
+            <h3>PWA起動時の画面</h3>
+
+            <div className="settings-field">
+              <label className="settings-label">起動時に表示する画面</label>
+              <StartupScreenRadioGroup
+                name="pwaStartupScreen"
+                value={pwaStartupScreen}
+                onChange={handlePwaStartupScreenChange}
+              />
+              <p className="settings-description">
+                スマホやPCでPWAを開いたときに表示する画面です。変更は次回開いたときに反映されます。「エクスプローラー」「エージェント」「履歴」は自宅PC側を開き、接続できない場合はホームを表示します。「最後に閲覧したファイル」は、アプリ／自宅PCのうち最後に見たファイルを既読位置から開きます。
+              </p>
+            </div>
+          </section>
+
           {/* G2 Startup Screen */}
           <section className="settings-section">
             <h3>グラス起動時の画面</h3>
 
             <div className="settings-field">
               <label className="settings-label">起動時に表示する画面</label>
-              <div className="settings-radio-group">
-                {([
-                  { value: 'home' as const, label: 'ホーム' },
-                  { value: 'explorer' as const, label: 'エクスプローラー' },
-                  { value: 'agent' as const, label: 'エージェント' },
-                  { value: 'history' as const, label: '履歴' },
-                ]).map((opt) => (
-                  <label key={opt.value} className="settings-radio">
-                    <input
-                      type="radio"
-                      name="g2StartupScreen"
-                      value={opt.value}
-                      checked={g2StartupScreen === opt.value}
-                      onChange={() => handleG2StartupScreenChange(opt.value)}
-                    />
-                    <span>{opt.label}</span>
-                  </label>
-                ))}
-              </div>
+              <StartupScreenRadioGroup
+                name="g2StartupScreen"
+                value={g2StartupScreen}
+                onChange={handleG2StartupScreenChange}
+              />
+              <p className="settings-description">
+                「最後に閲覧したファイル」は、アプリ／自宅PCのうち最後に見たファイルを既読位置から開きます。履歴がない場合やファイルが見つからない場合は、履歴画面を表示します。
+              </p>
             </div>
           </section>
 
@@ -427,6 +506,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <h3>ファイルビューア</h3>
 
             <div className="settings-field">
+              <label className="settings-label">ファイルを開いたときに自動スクロール</label>
+              <div className="settings-radio-group">
+                {([
+                  { value: false, label: 'しない' },
+                  { value: true, label: 'する' },
+                ]).map((opt) => (
+                  <label key={String(opt.value)} className="settings-radio">
+                    <input
+                      type="radio"
+                      name="autoScrollAutoStartOnOpen"
+                      value={String(opt.value)}
+                      checked={autoScrollSettings.autoStartOnOpen === opt.value}
+                      onChange={() => handleAutoScrollAutoStartChange(opt.value)}
+                    />
+                    <span>{opt.label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="settings-field">
               <label className="settings-label">自動スクロール間隔</label>
               <div className="settings-radio-group">
                 {([20, 30, 40] as const).map((sec) => (
@@ -464,6 +564,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </label>
                 ))}
               </div>
+            </div>
+
+            <div className="settings-field">
+              <label className="settings-label">ダッシュボードウィジェット</label>
+              <p className="settings-description">
+                グラスで最後に見た本文がダッシュボードに残ります。消すと案内文へ戻り、次にグラスでファイルを読むと再び表示されます。
+              </p>
+              <div className="settings-actions">
+                <button
+                  className="btn btn-secondary"
+                  onClick={handleClearWidgetText}
+                  disabled={!isBridgeAvailable || clearingWidgetText}
+                >
+                  Clear Widget Text
+                </button>
+              </div>
+              {!isBridgeAvailable && (
+                <p className="settings-description">
+                  Evenアプリ内から操作してください。
+                </p>
+              )}
+              {widgetTextCleared && (
+                <p className="settings-description">案内文へ戻しました。</p>
+              )}
             </div>
           </section>
 

@@ -47,6 +47,27 @@ export function persistReadingProgress(
 
 const EMPTY_FILE_LABEL = '(Empty file)';
 
+/**
+ * Whether auto scroll should start right after a file is opened.
+ * Pure decision so the guard conditions are unit-testable:
+ * only when the setting is on, not editing, not already at the end,
+ * and this file display has not been decided yet (so content updates
+ * or edit saves never restart it).
+ */
+export function shouldAutoStartOnOpen(options: {
+  autoStartOnOpen: boolean;
+  editing: boolean;
+  atEnd: boolean;
+  alreadyDecided: boolean;
+}): boolean {
+  return (
+    options.autoStartOnOpen &&
+    !options.editing &&
+    !options.atEnd &&
+    !options.alreadyDecided
+  );
+}
+
 // Serialize the editable body DOM back to plain text.
 // The body normally contains only text nodes (plaintext-only mode and
 // intercepted Enter/Paste keep it that way), but block elements and <br>
@@ -144,6 +165,9 @@ export const FileViewer = React.forwardRef<FileViewerHandle, FileViewerProps>(
     const autoScrollNextScrollTimeRef = useRef<number>(0);
     const [indicatorText, setIndicatorText] = useState<string | null>(null);
     const autoScrollIndicatorIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    // 「開いたときに自動スクロール」の判定はファイル表示ごとに1回だけ。
+    // 内容更新・編集保存で再判定して勝手に再開しないためのガード。
+    const autoStartDecidedRef = useRef(false);
 
     // Detect contenteditable="plaintext-only" support (Chrome 130+,
     // Safari 17.4+, Firefox 136+). Unsupported browsers report "inherit".
@@ -305,18 +329,39 @@ export const FileViewer = React.forwardRef<FileViewerHandle, FileViewerProps>(
       }, settings.interval * 1000);
     }, [clearAutoScrollTimer, isAtEnd, stopAutoScroll]);
 
+    const startAutoScroll = useCallback(() => {
+      autoScrollEnabledRef.current = true;
+      const settings = loadAutoScrollSettings();
+      autoScrollNextScrollTimeRef.current = Date.now() + settings.interval * 1000;
+      setIndicatorText(`${settings.interval} AUTO`);
+      startIndicatorInterval();
+      scheduleNextAutoScroll();
+    }, [startIndicatorInterval, scheduleNextAutoScroll]);
+
     const toggleAutoScroll = useCallback(() => {
       if (autoScrollEnabledRef.current) {
         stopAutoScroll();
       } else {
-        autoScrollEnabledRef.current = true;
-        const settings = loadAutoScrollSettings();
-        autoScrollNextScrollTimeRef.current = Date.now() + settings.interval * 1000;
-        setIndicatorText(`${settings.interval} AUTO`);
-        startIndicatorInterval();
-        scheduleNextAutoScroll();
+        startAutoScroll();
       }
-    }, [stopAutoScroll, startIndicatorInterval, scheduleNextAutoScroll]);
+    }, [stopAutoScroll, startAutoScroll]);
+
+    // 既読位置の復元が終わった後に1回だけ判定する。編集モードで
+    // 開いた場合も判定済みにして、編集終了直後に自動開始しない。
+    const maybeAutoStartOnOpen = useCallback(() => {
+      const alreadyDecided = autoStartDecidedRef.current;
+      autoStartDecidedRef.current = true;
+      if (
+        shouldAutoStartOnOpen({
+          autoStartOnOpen: loadAutoScrollSettings().autoStartOnOpen,
+          editing,
+          atEnd: isAtEnd(),
+          alreadyDecided,
+        })
+      ) {
+        startAutoScroll();
+      }
+    }, [editing, isAtEnd, startAutoScroll]);
 
     // Editing needs a stable viewport — stop any running auto scroll.
     useEffect(() => {
@@ -425,6 +470,7 @@ export const FileViewer = React.forwardRef<FileViewerHandle, FileViewerProps>(
             el.scrollTop = savedProgress * maxScroll;
             positionRestoredRef.current = true;
             reportProgress(computeScrollProgress(el));
+            maybeAutoStartOnOpen();
           });
           return;
         }
@@ -432,13 +478,15 @@ export const FileViewer = React.forwardRef<FileViewerHandle, FileViewerProps>(
         // No saved position — start from top
         positionRestoredRef.current = true;
         reportProgress(computeScrollProgress(el));
+        maybeAutoStartOnOpen();
       };
 
       restore();
-    }, [filePath, content, gatewayService, localMode, reportProgress]);
+    }, [filePath, content, gatewayService, localMode, reportProgress, maybeAutoStartOnOpen]);
 
     // Cleanup on unmount or file change
     useEffect(() => {
+      autoStartDecidedRef.current = false;
       return () => {
         clearAutoScrollTimer();
         stopIndicatorInterval();

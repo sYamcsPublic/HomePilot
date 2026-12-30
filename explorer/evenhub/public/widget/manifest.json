@@ -1,0 +1,68 @@
+{
+  "bindings": {
+    "cardText": {
+      "from": "config.cardText"
+    },
+    "expanded1": {
+      "from": "config.expanded1"
+    },
+    "expanded2": {
+      "from": "config.expanded2"
+    },
+    "expanded3": {
+      "from": "config.expanded3"
+    }
+  },
+  "config": {
+    "cardText": {
+      "required": false,
+      "source": {
+        "localStorage": "g_widget_card_text"
+      },
+      "type": "string"
+    },
+    "expanded1": {
+      "required": false,
+      "source": {
+        "localStorage": "g_widget_expanded_1"
+      },
+      "type": "string"
+    },
+    "expanded2": {
+      "required": false,
+      "source": {
+        "localStorage": "g_widget_expanded_2"
+      },
+      "type": "string"
+    },
+    "expanded3": {
+      "required": false,
+      "source": {
+        "localStorage": "g_widget_expanded_3"
+      },
+      "type": "string"
+    }
+  },
+  "data": {
+    "endpoint": "https://homepilot.s6334056.workers.dev/widget-empty.json",
+    "interval": 60,
+    "request": {
+      "method": "GET",
+      "url": "https://homepilot.s6334056.workers.dev/widget-empty.json"
+    },
+    "responseMap": {}
+  },
+  "defaultData": {
+    "config": {
+      "cardText": "\nThe last text shown on your glasses will appear here. No text yet.\n\nここには最後にグラスに表示したテキストを表示します。現在は表示するテキストがありません。",
+      "expanded1": "\nThe last text shown on your glasses will appear here.\nNo text yet.",
+      "expanded2": "\nここには最後にグラスに表示したテキストを表示します。\n現在は表示するテキストがありません。",
+      "expanded3": ""
+    },
+    "response": {}
+  },
+  "interval": {
+    "seconds": 60
+  },
+  "layout": "layout.json"
+}

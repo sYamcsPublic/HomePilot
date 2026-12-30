@@ -104,7 +104,7 @@ If a version number is displayed, that tool is installed.
 ```bat
 gh auth login
 cd C:\
-gh repo clone s6334056/HomePilot
+gh repo clone sYamcsPublic/HomePilot
 ```
 
 This creates:
@@ -845,7 +845,7 @@ opencode --version
 ```bat
 gh auth login
 cd C:\
-gh repo clone s6334056/HomePilot
+gh repo clone sYamcsPublic/HomePilot
 ```
 
 これで次のようなフォルダが作成されます。

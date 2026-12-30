@@ -34,7 +34,7 @@ describe('G2StartupScreenSettings persistence', () => {
   });
 
   it('round-trips all supported screens', () => {
-    const screens: G2StartupScreen[] = ['explorer', 'agent', 'history', 'home'];
+    const screens: G2StartupScreen[] = ['explorer', 'agent', 'history', 'home', 'lastFile'];
     for (const screen of screens) {
       saveG2StartupScreen(screen);
       expect(loadG2StartupScreen()).toBe(screen);
@@ -90,6 +90,21 @@ describe('resolveG2StartupPage', () => {
     expect(
       resolveG2StartupPage('home', { hasGateway: false, hasAgent: false }),
     ).toBe('home');
+  });
+
+  it('returns lastFile when lastFile is selected and Gateway is available', () => {
+    expect(
+      resolveG2StartupPage('lastFile', { hasGateway: true, hasAgent: false }),
+    ).toBe('lastFile');
+  });
+
+  it('returns lastFile without Gateway (Local side may still open)', () => {
+    expect(
+      resolveG2StartupPage('lastFile', { hasGateway: false, hasAgent: true }),
+    ).toBe('lastFile');
+    expect(
+      resolveG2StartupPage('lastFile', { hasGateway: false, hasAgent: false }),
+    ).toBe('lastFile');
   });
 
   it('keeps the existing explorer/history/agent behaviour unchanged', () => {

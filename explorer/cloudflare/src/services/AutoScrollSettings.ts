@@ -6,11 +6,14 @@ export type AutoScrollAmount = 'small' | 'normal' | 'large';
 export interface AutoScrollSettings {
   interval: AutoScrollInterval;
   amount: AutoScrollAmount;
+  /** Start auto scroll as soon as a file is opened. Default: false. */
+  autoStartOnOpen: boolean;
 }
 
 const DEFAULT_SETTINGS: AutoScrollSettings = {
   interval: 30,
   amount: 'normal',
+  autoStartOnOpen: false,
 };
 
 function isAutoScrollInterval(v: unknown): v is AutoScrollInterval {
@@ -24,7 +27,13 @@ function isAutoScrollAmount(v: unknown): v is AutoScrollAmount {
 function isAutoScrollSettings(obj: unknown): obj is AutoScrollSettings {
   if (typeof obj !== 'object' || obj === null) return false;
   const s = obj as Record<string, unknown>;
-  return isAutoScrollInterval(s.interval) && isAutoScrollAmount(s.amount);
+  return (
+    isAutoScrollInterval(s.interval) &&
+    isAutoScrollAmount(s.amount) &&
+    // Old stored settings have no autoStartOnOpen yet; accept them so the
+    // existing interval/amount survive the migration (treated as false).
+    (s.autoStartOnOpen === undefined || typeof s.autoStartOnOpen === 'boolean')
+  );
 }
 
 export function loadAutoScrollSettings(): AutoScrollSettings {
@@ -33,7 +42,7 @@ export function loadAutoScrollSettings(): AutoScrollSettings {
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed = JSON.parse(raw);
     if (!isAutoScrollSettings(parsed)) return { ...DEFAULT_SETTINGS };
-    return parsed;
+    return { ...DEFAULT_SETTINGS, ...parsed };
   } catch {
     return { ...DEFAULT_SETTINGS };
   }

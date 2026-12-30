@@ -4,7 +4,8 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "start": "node start-homepilot.js"
+    "start": "node start-homepilot.js",
+    "test": "node --test"
   },
   "dependencies": {
     "qrcode-terminal": "^0.12.0"

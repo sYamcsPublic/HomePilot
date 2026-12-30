@@ -5,6 +5,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import https from 'node:https';
 import dns from 'node:dns/promises';
 import qrcode from 'qrcode-terminal';
+import {
+  formatElapsed,
+  resolverForAttempt,
+  waitForTunnelReachability,
+} from './tunnel-reachability.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -51,8 +56,16 @@ const OPENCODE_URL = `http://${OPENCODE_HOST}:${OPENCODE_PORT}`;
 
 const GATEWAY_STARTUP_TIMEOUT = 10_000;
 const TUNNEL_URL_TIMEOUT = 30_000;
-const TUNNEL_REACHABILITY_TIMEOUT = 180_000;
+// Quick Tunnel hostnames can take several minutes to appear in DNS even
+// after the tunnel connection is registered, and restarting cloudflared
+// issues a new hostname that restarts that wait. Keep checking the same
+// URL for up to 30 minutes before giving up.
+const TUNNEL_REACHABILITY_TIMEOUT = 1_800_000;
 const TUNNEL_REACHABILITY_INTERVAL = 5_000;
+const TUNNEL_REACHABILITY_SLOW_INTERVAL = 15_000;
+const TUNNEL_REACHABILITY_SLOW_AFTER = 180_000;
+const TUNNEL_REACHABILITY_MILESTONES = [180_000, 900_000];
+const TUNNEL_REACHABILITY_PROGRESS_INTERVAL = 60_000;
 const TUNNEL_REACHABILITY_REQUEST_TIMEOUT = 10_000;
 const OPENCODE_STARTUP_TIMEOUT = 15_000;
 
@@ -84,16 +97,22 @@ let gatewayTimeout = null;
 let tunnelTimeout = null;
 let opencodeTimeout = null;
 let lmStudioTimeout = null;
-let reachabilityTimeout = null;
-let reachabilityTimer = null;
 
-// --- DNS Resolver for Quick Tunnel reachability check ---
-const tunnelDnsResolver = new dns.Resolver();
-tunnelDnsResolver.setServers(['1.1.1.1', '8.8.8.8']);
+// --- DNS resolvers for Quick Tunnel reachability check ---
+// Use one resolver per public DNS server and alternate between them per
+// attempt: a resolver that cached an NXDOMAIN answer for the new hostname
+// does not fall through to the next server, so a single combined resolver
+// would effectively only ever ask the first server.
+const tunnelDnsResolvers = ['1.1.1.1', '8.8.8.8'].map((server) => {
+  const resolver = new dns.Resolver();
+  resolver.setServers([server]);
+  return resolver;
+});
+let activeTunnelDnsResolver = tunnelDnsResolvers[0];
 
 const tunnelHttpsAgent = new https.Agent({
   lookup(hostname, options, callback) {
-    tunnelDnsResolver.resolve4(hostname)
+    activeTunnelDnsResolver.resolve4(hostname)
       .then((addresses) => {
         if (options.all) {
           callback(null, addresses.map((a) => ({ address: a, family: 4 })));
@@ -483,82 +502,109 @@ function onCloudflaredOutput(data) {
         clearTimeout(tunnelTimeout);
         tunnelTimeout = null;
       }
-      reachabilityTimeout = setTimeout(() => {
-        if (!tunnelReady) {
-          console.error('');
-          console.error('Quick Tunnel reachability could not be confirmed within 3 minutes.');
-          console.error('The tunnel URL may not be reachable from the Internet yet.');
-          console.error(`URL: ${tunnelUrl}`);
-          shutdown();
-        }
-      }, TUNNEL_REACHABILITY_TIMEOUT);
+      const timeoutMinutes = Math.round(TUNNEL_REACHABILITY_TIMEOUT / 60_000);
       console.log('');
       console.log('Quick Tunnel');
       console.log('  Status : CONNECTING');
       console.log(`  URL    : ${tunnelUrl}`);
       console.log('');
       console.log('Verifying reachability...');
-      checkTunnelReachability();
+      console.log(`Waiting up to ${timeoutMinutes} minutes for the tunnel URL to become reachable.`);
+      console.log('Press Ctrl+C to stop HomePilot.');
+      console.log('Restarting would issue a new URL and restart the wait, so waiting is usually better.');
+      verifyTunnelReachability();
     }
   }
 }
 
-async function checkTunnelReachability() {
-  if (tunnelReady || shuttingDown) return;
+async function verifyTunnelReachability() {
+  const result = await waitForTunnelReachability({
+    check: async (attempt) => {
+      activeTunnelDnsResolver = resolverForAttempt(tunnelDnsResolvers, attempt);
+      await requestTunnelHealth();
+    },
+    timeoutMs: TUNNEL_REACHABILITY_TIMEOUT,
+    intervalMs: TUNNEL_REACHABILITY_INTERVAL,
+    slowIntervalMs: TUNNEL_REACHABILITY_SLOW_INTERVAL,
+    slowAfterMs: TUNNEL_REACHABILITY_SLOW_AFTER,
+    milestoneMs: TUNNEL_REACHABILITY_MILESTONES,
+    progressIntervalMs: TUNNEL_REACHABILITY_PROGRESS_INTERVAL,
+    isStopped: () => shuttingDown,
+    onEvent: (event) => {
+      if (event.type === 'milestone') {
+        const timeoutMinutes = Math.round(TUNNEL_REACHABILITY_TIMEOUT / 60_000);
+        console.log('');
+        if (event.milestoneMs >= TUNNEL_REACHABILITY_TIMEOUT / 2) {
+          console.log('Quick Tunnel reachability is still not confirmed halfway through the wait.');
+          console.log(`HomePilot will keep waiting on the same URL for up to ${timeoutMinutes} minutes. Press Ctrl+C to stop.`);
+        } else {
+          console.log('Quick Tunnel reachability is taking longer than usual.');
+          console.log('The tunnel hostname may still be waiting to appear in DNS, so HomePilot will keep waiting on the same URL.');
+        }
+        console.log(`Elapsed: ${formatElapsed(event.elapsedMs)}, last error: ${event.lastErrorKind}`);
+      } else if (event.type === 'progress') {
+        console.log(`Still verifying Quick Tunnel reachability... elapsed ${formatElapsed(event.elapsedMs)}, last error: ${event.lastErrorKind}`);
+      }
+    },
+  });
 
-  try {
-    await new Promise((resolve, reject) => {
-      const url = new URL(`${tunnelUrl}/api/health`);
-      const req = https.request({
-        hostname: url.hostname,
-        port: url.port || 443,
-        path: url.pathname,
-        method: 'GET',
-        agent: tunnelHttpsAgent,
-        timeout: TUNNEL_REACHABILITY_REQUEST_TIMEOUT,
-        headers: { 'Authorization': `Bearer ${gatewayToken}` },
-      }, (res) => {
-        let body = '';
-        res.on('data', (chunk) => { body += chunk; });
-        res.on('end', () => {
-          if (res.statusCode >= 200 && res.statusCode < 300) {
-            try {
-              const data = JSON.parse(body);
-              if (data?.status === 'ok') {
-                resolve();
-              } else {
-                reject(new Error(`unexpected status: ${data?.status}`));
-              }
-            } catch {
-              reject(new Error('invalid JSON'));
-            }
-          } else {
-            reject(new Error(`HTTP ${res.statusCode}`));
-          }
-        });
-      });
-      req.on('error', reject);
-      req.on('timeout', () => {
-        req.destroy();
-        reject(new Error('timeout'));
-      });
-      req.end();
-    });
-
-    tunnelReady = true;
-    if (reachabilityTimeout) {
-      clearTimeout(reachabilityTimeout);
-      reachabilityTimeout = null;
+  if (result.ready) {
+    if (!shuttingDown) {
+      tunnelReady = true;
+      showReady();
     }
-    showReady();
     return;
-  } catch {
-    // request failed, will retry below
   }
 
-  if (!tunnelReady && !shuttingDown) {
-    reachabilityTimer = setTimeout(checkTunnelReachability, TUNNEL_REACHABILITY_INTERVAL);
+  if (result.reason === 'timeout' && !shuttingDown) {
+    const timeoutMinutes = Math.round(TUNNEL_REACHABILITY_TIMEOUT / 60_000);
+    console.error('');
+    console.error(`Quick Tunnel reachability could not be confirmed within ${timeoutMinutes} minutes.`);
+    console.error('The tunnel URL may not be reachable from the Internet yet.');
+    console.error(`Last error: ${result.lastErrorKind}`);
+    console.error(`URL: ${tunnelUrl}`);
+    shutdown();
   }
+}
+
+function requestTunnelHealth() {
+  return new Promise((resolve, reject) => {
+    const url = new URL(`${tunnelUrl}/api/health`);
+    const req = https.request({
+      hostname: url.hostname,
+      port: url.port || 443,
+      path: url.pathname,
+      method: 'GET',
+      agent: tunnelHttpsAgent,
+      timeout: TUNNEL_REACHABILITY_REQUEST_TIMEOUT,
+      headers: { 'Authorization': `Bearer ${gatewayToken}` },
+    }, (res) => {
+      let body = '';
+      res.on('data', (chunk) => { body += chunk; });
+      res.on('end', () => {
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          try {
+            const data = JSON.parse(body);
+            if (data?.status === 'ok') {
+              resolve();
+            } else {
+              reject(Object.assign(new Error('unexpected health status'), { kind: 'unexpected health status' }));
+            }
+          } catch {
+            reject(Object.assign(new Error('invalid JSON'), { kind: 'invalid JSON' }));
+          }
+        } else {
+          reject(Object.assign(new Error(`HTTP ${res.statusCode}`), { kind: `HTTP ${res.statusCode}` }));
+        }
+      });
+    });
+    req.on('error', reject);
+    req.on('timeout', () => {
+      req.destroy();
+      reject(Object.assign(new Error('timeout'), { kind: 'timeout' }));
+    });
+    req.end();
+  });
 }
 
 // --- Display ---
@@ -629,14 +675,6 @@ function shutdown() {
   if (lmStudioTimeout) {
     clearTimeout(lmStudioTimeout);
     lmStudioTimeout = null;
-  }
-  if (reachabilityTimeout) {
-    clearTimeout(reachabilityTimeout);
-    reachabilityTimeout = null;
-  }
-  if (reachabilityTimer) {
-    clearTimeout(reachabilityTimer);
-    reachabilityTimer = null;
   }
 
   console.log('');

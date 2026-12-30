@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { resolveReadingProgress, persistReadingProgress } from '../FileViewer';
+import { resolveReadingProgress, persistReadingProgress, shouldAutoStartOnOpen } from '../FileViewer';
 import { formatProgressLabel } from '../../utils/progressLabel';
 
 const LOCAL_KEY = 'homepilot.localFileViewerPositions';
@@ -103,5 +103,29 @@ describe('formatProgressLabel（既読割合表示）', () => {
     expect(formatProgressLabel(-0.5)).toBe('[0.0%]');
     expect(formatProgressLabel(1.5)).toBe('[100.0%]');
     expect(formatProgressLabel(Number.NaN)).toBe('[0.0%]');
+  });
+});
+
+describe('shouldAutoStartOnOpen（ファイルを開いたときに自動スクロール）', () => {
+  const base = { autoStartOnOpen: true, editing: false, atEnd: false, alreadyDecided: false };
+
+  it('設定「する」・非編集・末尾でない・未判定なら開始する', () => {
+    expect(shouldAutoStartOnOpen(base)).toBe(true);
+  });
+
+  it('設定「しない」なら開始しない（既存挙動）', () => {
+    expect(shouldAutoStartOnOpen({ ...base, autoStartOnOpen: false })).toBe(false);
+  });
+
+  it('編集モードでは開始しない', () => {
+    expect(shouldAutoStartOnOpen({ ...base, editing: true })).toBe(false);
+  });
+
+  it('末尾・短いファイルでは開始しない', () => {
+    expect(shouldAutoStartOnOpen({ ...base, atEnd: true })).toBe(false);
+  });
+
+  it('判定済みなら再開しない（内容更新・編集保存で勝手に再開しない）', () => {
+    expect(shouldAutoStartOnOpen({ ...base, alreadyDecided: true })).toBe(false);
   });
 });

@@ -39,7 +39,21 @@ import { MoveCopyBar, MoveCopyMode } from './components/MoveCopyBar';
 import { Toast } from './components/Toast';
 import { G2RuntimeManager, G2RuntimeState } from './hud/g2-runtime';
 import { createGatewayHistoryAccess } from './services/ViewerHistoryStore';
-import { createLocalHistoryAccess } from './services/LocalHistoryStore';
+import {
+  createLocalHistoryAccess,
+  getHistory as getLocalHistory,
+} from './services/LocalHistoryStore';
+import { loadPwaStartupScreen } from './services/StartupScreenSettings';
+import { loadLastViewedFile } from './services/LastViewedFileStore';
+import {
+  selectLastViewedCandidate,
+  resolveLastFileStartupAction,
+} from './services/LastViewedCandidate';
+import {
+  StartupGeneration,
+  withStartupTimeout,
+  PWA_STARTUP_GATEWAY_TIMEOUT_MS,
+} from './services/PwaStartup';
 import type { HistoryAccess } from './services/HistoryAccess';
 import './App.css';
 
@@ -190,6 +204,14 @@ export function App() {
   const dragStartWidth = useRef<number>(0);
 
   const isInitializedRef = useRef(false);
+  // PWA startup screen: applied once per page load. A user action
+  // (picking a file system, changing connection settings, navigating)
+  // invalidates the generation so a late startup decision that was
+  // waiting on the Gateway check cannot overwrite the user's choice.
+  const pwaStartupStartedRef = useRef(false);
+  const startupGenerationRef = useRef(new StartupGeneration());
+  const pwaStartupPromiseRef = useRef<Promise<void> | null>(null);
+  const connectingRef = useRef(false);
 
   const previousScreenRef = useRef<ScreenType>('explorer');
   const historyReturnScreenRef = useRef<ScreenType>('explorer');
@@ -262,6 +284,7 @@ export function App() {
     if (!confirmDiscardFileEdits('編集した内容が失われます。本当にホームへ戻りますか？')) {
       return;
     }
+    startupGenerationRef.current.invalidate();
     setMoveCopySession(null);
     setSelectedPaths(new Set());
     setSelectedFile(null);
@@ -270,55 +293,291 @@ export function App() {
     setCurrentScreen(HOME_SCREEN);
   };
 
-  const enterFileSystem = useCallback(
-    async (mode: FileSystemMode) => {
-      if (isConnecting) return;
-      const wasOnHome = currentScreen === HOME_SCREEN;
-      setIsConnecting(true);
-      setHomeError(null);
-
-      const service = createFileSystemService(mode);
+  // Open a file with an explicit service/history pair. Startup uses
+  // this with the service it just prepared, instead of reading the
+  // (possibly still placeholder) state values.
+  const openFileWithService = useCallback(
+    async (
+      service: FileSystemService,
+      access: HistoryAccess | null,
+      file: FileSystemItem,
+      source?: ScreenType,
+      shouldCommit?: () => boolean,
+    ): Promise<boolean> => {
       try {
+        const content = await service.readFile(file.path);
+        if (shouldCommit && !shouldCommit()) return false;
+        setSelectedFile(file);
+        setFileContent(content);
+        setReturnPage(source || 'explorer');
+        setCurrentScreen('file_viewer');
+        access?.addToHistory(file.path);
+        return true;
+      } catch (e: any) {
+        if (!shouldCommit || shouldCommit()) {
+          alert(`Failed to open file: ${e.message}`);
+        }
+        return false;
+      }
+    },
+    [],
+  );
+
+  interface PreparedFileSystem {
+    service: FileSystemService;
+    rootPath: string;
+    items: FileSystemItem[];
+  }
+
+  type EnterFileSystemResult =
+    | { ok: true; prepared: PreparedFileSystem; mode: FileSystemMode }
+    | { ok: false; reason: 'aborted' | 'error'; message?: string };
+
+  // Create and initialize a file system without committing any state.
+  // With a timeout (PWA startup only), a Gateway that never answers
+  // cannot leave the startup decision pending forever; manual
+  // connection attempts keep their existing unbounded behaviour.
+  const prepareFileSystem = useCallback(
+    async (mode: FileSystemMode, timeoutMs?: number): Promise<PreparedFileSystem> => {
+      const service = createFileSystemService(mode);
+      const prepare = async (): Promise<PreparedFileSystem> => {
         if (service instanceof GatewayFileSystemService) {
           await service.initialize();
           if (!service.isAvailable) {
             throw new Error('自宅PC（Gateway）に接続できませんでした。');
           }
         }
-
         const rootPath = service.getRootPath();
         if (!rootPath) {
           throw new Error('ルートパスを取得できませんでした。');
         }
         const loadedItems = await service.getDirectory(rootPath, sortMode);
+        return { service, rootPath, items: loadedItems };
+      };
+      return timeoutMs ? withStartupTimeout(prepare(), timeoutMs) : prepare();
+    },
+    [sortMode],
+  );
 
-        setFileService(service);
-        setFileSystemMode(mode);
-        setExplorerPath(rootPath);
-        setItems(loadedItems);
-        setSelectedFile(null);
-        setSelectedPaths(new Set());
-        setHighlightPath(null);
-        setMoveCopySession(null);
-        setIsExplorerReady(true);
-        setCurrentScreen('explorer');
+  const commitPreparedFileSystem = useCallback(
+    (prepared: PreparedFileSystem, mode: FileSystemMode, targetScreen: ScreenType = 'explorer') => {
+      setFileService(prepared.service);
+      setFileSystemMode(mode);
+      setExplorerPath(prepared.rootPath);
+      setItems(prepared.items);
+      setSelectedFile(null);
+      setSelectedPaths(new Set());
+      setHighlightPath(null);
+      setMoveCopySession(null);
+      setIsExplorerReady(true);
+      if (targetScreen === 'history') {
+        // Back from History goes to this side's Explorer root, then Home.
+        historyReturnScreenRef.current = 'explorer';
+        historyReturnPageRef.current = 'explorer';
+        setReturnPage('explorer');
+      }
+      if (targetScreen === 'agent') {
+        previousScreenRef.current = 'explorer';
+        // Desktop 2-pane: bring the Agent pane to the left.
+        setPaneOrder(['agent', 'explorer']);
+      }
+      setCurrentScreen(targetScreen);
+    },
+    [],
+  );
+
+  const enterFileSystemInternal = useCallback(
+    async (
+      mode: FileSystemMode,
+      options: {
+        targetScreen?: ScreenType;
+        startupGeneration?: number;
+        timeoutMs?: number;
+        errorSurface?: 'home' | 'alert';
+      } = {},
+    ): Promise<EnterFileSystemResult> => {
+      if (connectingRef.current) {
+        return { ok: false, reason: 'error', message: '接続中です。' };
+      }
+      connectingRef.current = true;
+      setIsConnecting(true);
+      setHomeError(null);
+      const isCurrent = () =>
+        options.startupGeneration === undefined ||
+        startupGenerationRef.current.isCurrent(options.startupGeneration);
+      try {
+        const prepared = await prepareFileSystem(mode, options.timeoutMs);
+        if (!isCurrent()) return { ok: false, reason: 'aborted' };
+        commitPreparedFileSystem(prepared, mode, options.targetScreen ?? 'explorer');
+        return { ok: true, prepared, mode };
       } catch (e: any) {
-        const message = e?.message || 'ファイルシステムを開けませんでした。';
-        if (wasOnHome) {
-          setHomeError(message);
-        } else {
+        if (!isCurrent()) return { ok: false, reason: 'aborted' };
+        const message =
+          e?.name === 'StartupTimeoutError'
+            ? '自宅PC（Gateway）に接続できませんでした（時間切れ）。'
+            : e?.message || 'ファイルシステムを開けませんでした。';
+        if (options.errorSurface === 'alert') {
           alert(message);
+        } else {
+          setHomeError(message);
+        }
+        return { ok: false, reason: 'error', message };
+      } finally {
+        connectingRef.current = false;
+        setIsConnecting(false);
+      }
+    },
+    [prepareFileSystem, commitPreparedFileSystem],
+  );
+
+  // User-driven entry (Home selection, connection settings change).
+  // This always wins over an in-flight PWA startup decision.
+  const enterFileSystem = useCallback(
+    async (mode: FileSystemMode) => {
+      startupGenerationRef.current.invalidate();
+      if (pwaStartupPromiseRef.current) {
+        try {
+          await pwaStartupPromiseRef.current;
+        } catch {
+          // Startup failure is reported on Home; proceed with the user's choice.
+        }
+      }
+      return enterFileSystemInternal(mode, {
+        errorSurface: currentScreen === HOME_SCREEN ? 'home' : 'alert',
+      });
+    },
+    [enterFileSystemInternal, currentScreen],
+  );
+
+  // ── PWA startup screen ────────────────────────────────────
+  // Applied once per page load (not on tab return, resize, settings
+  // change, or reconnect). Explorer / Agent / History are home-PC
+  // (Gateway) screens; without a Gateway connection they stay on
+  // Home with an explanation. 'lastFile' reuses the cross-source
+  // candidate decision shared with the glasses.
+  const runPwaStartup = useCallback(
+    async (generation: number): Promise<void> => {
+      const screen = loadPwaStartupScreen();
+      if (screen === 'home') return;
+      const isCurrent = () => startupGenerationRef.current.isCurrent(generation);
+
+      if (screen !== 'lastFile') {
+        if (resolveConfig().mode !== 'gateway') {
+          if (isCurrent()) {
+            setHomeError(
+              '自宅PC（Gateway）の接続情報がないため、ホームを表示しています。',
+            );
+          }
+          return;
+        }
+        await enterFileSystemInternal('gateway', {
+          targetScreen: screen,
+          startupGeneration: generation,
+          timeoutMs: PWA_STARTUP_GATEWAY_TIMEOUT_MS,
+          errorSurface: 'home',
+        });
+        return;
+      }
+
+      setIsConnecting(true);
+      try {
+        // Compare against the Gateway history head when reachable, so
+        // a file viewed last on another device is picked up too.
+        let preparedGateway: PreparedFileSystem | null = null;
+        let gatewayHead: { path: string; lastViewedAt: number } | undefined;
+        if (resolveConfig().mode === 'gateway') {
+          try {
+            preparedGateway = await prepareFileSystem(
+              'gateway',
+              PWA_STARTUP_GATEWAY_TIMEOUT_MS,
+            );
+            if (preparedGateway.service instanceof GatewayFileSystemService) {
+              gatewayHead = (
+                await withStartupTimeout(
+                  createGatewayHistoryAccess(preparedGateway.service).getHistory(),
+                  PWA_STARTUP_GATEWAY_TIMEOUT_MS,
+                )
+              )[0];
+            }
+          } catch {
+            preparedGateway = null;
+            gatewayHead = undefined;
+          }
+        }
+        if (!isCurrent()) return;
+
+        const candidate = selectLastViewedCandidate({
+          pointer: loadLastViewedFile(),
+          localHead: getLocalHistory()[0],
+          gatewayHead,
+        });
+        const action = resolveLastFileStartupAction({
+          candidate,
+          hasGateway: preparedGateway !== null,
+        });
+
+        if (action.kind === 'home') {
+          if (isCurrent()) {
+            setHomeError(
+              '最後に閲覧したファイルは自宅PC側ですが、接続できないためホームを表示しています。',
+            );
+          }
+          return;
+        }
+
+        const mode: FileSystemMode = action.source === 'gateway' ? 'gateway' : 'local';
+        let prepared = mode === 'gateway' ? preparedGateway : null;
+        if (!prepared) {
+          prepared = await prepareFileSystem(mode);
+        }
+        if (!isCurrent()) return;
+
+        // Land on this side's History first: it is the back target
+        // from the viewer and the fallback when the file is gone.
+        commitPreparedFileSystem(prepared, mode, 'history');
+
+        if (action.kind !== 'open') return;
+
+        const access: HistoryAccess | null =
+          prepared.service instanceof GatewayFileSystemService
+            ? createGatewayHistoryAccess(prepared.service)
+            : prepared.service instanceof LocalFileSystemService
+              ? createLocalHistoryAccess(prepared.service)
+              : null;
+
+        try {
+          const existence = await withStartupTimeout(
+            access?.checkFilesExist([
+              { path: action.path, lastViewedAt: action.lastViewedAt },
+            ]) ?? Promise.resolve(new Map<string, boolean>()),
+            PWA_STARTUP_GATEWAY_TIMEOUT_MS,
+          );
+          if (existence.get(action.path) === false) return;
+        } catch {
+          // Existence unknown: fall through and try to open the file.
+        }
+        if (!isCurrent()) return;
+
+        const fileItem: FileSystemItem = {
+          id: action.path,
+          name: action.path.split(/[\/\\]/).pop() || action.path,
+          type: 'file',
+          path: action.path,
+        };
+        await openFileWithService(prepared.service, access, fileItem, 'history', isCurrent);
+      } catch (e: any) {
+        if (isCurrent()) {
+          setHomeError(e?.message || '起動時の画面を開けませんでした。');
         }
       } finally {
         setIsConnecting(false);
       }
     },
-    [currentScreen, isConnecting, sortMode],
+    [enterFileSystemInternal, prepareFileSystem, commitPreparedFileSystem, openFileWithService],
   );
 
   // ── PWA Initialization ────────────────────────────────────
   // Probe for G2 bridge on startup (does NOT start G2 Runtime).
-  // The file system itself is selected on the Home screen.
   useEffect(() => {
     if (isInitializedRef.current) return;
     isInitializedRef.current = true;
@@ -331,6 +590,17 @@ export function App() {
 
     init();
   }, [g2Runtime]);
+
+  // Apply the PWA startup screen once per page load. The started ref
+  // also absorbs React StrictMode's double effect invocation.
+  useEffect(() => {
+    if (pwaStartupStartedRef.current) return;
+    pwaStartupStartedRef.current = true;
+    const generation = startupGenerationRef.current.begin();
+    pwaStartupPromiseRef.current = runPwaStartup(generation).finally(() => {
+      pwaStartupPromiseRef.current = null;
+    });
+  }, [runPwaStartup]);
 
   // ── Return Highlight Scroll ─────────────────────────────
   useEffect(() => {
@@ -356,6 +626,10 @@ export function App() {
     await g2Runtime.shutdownG2Runtime();
   }, [g2Runtime]);
 
+  const handleClearWidgetText = useCallback(async (): Promise<boolean> => {
+    return g2Runtime.clearWidgetText();
+  }, [g2Runtime]);
+
   // Cleanup G2RuntimeManager on unmount
   useEffect(() => {
     return () => {
@@ -367,6 +641,7 @@ export function App() {
 
   // Internal navigate (no history management)
   const navigateToPath = async (path: string) => {
+    startupGenerationRef.current.invalidate();
     const newService = fileService;
     const rootPath = newService.getRootPath();
     const resolvedPath = path || rootPath;
@@ -387,17 +662,8 @@ export function App() {
   };
 
   const handleOpenFile = async (file: FileSystemItem, _index: number, source?: ScreenType) => {
-    try {
-      const content = await fileService.readFile(file.path);
-      setSelectedFile(file);
-      setFileContent(content);
-      setReturnPage(source || 'explorer');
-      setCurrentScreen('file_viewer');
-      // Add to history
-      historyAccess?.addToHistory(file.path);
-    } catch (e: any) {
-      alert(`Failed to open file: ${e.message}`);
-    }
+    startupGenerationRef.current.invalidate();
+    await openFileWithService(fileService, historyAccess, file, source);
   };
 
   // Back button: return to previous screen based on current absolute path
@@ -1340,6 +1606,7 @@ export function App() {
     if (!confirmDiscardFileEdits('編集した内容が失われます。本当に履歴を表示しますか？')) {
       return;
     }
+    startupGenerationRef.current.invalidate();
     historyReturnScreenRef.current = currentScreen;
     historyReturnPageRef.current = returnPage;
     setCurrentScreen('history');
@@ -1364,6 +1631,7 @@ export function App() {
         g2RuntimeState={g2RuntimeState}
         onStartG2Runtime={handleStartG2Runtime}
         onStopG2Runtime={handleStopG2Runtime}
+        onClearWidgetText={handleClearWidgetText}
       />
 
       {/* Context Action Menu */}
@@ -1619,6 +1887,7 @@ export function App() {
         showSettingsButton={isDesktop && isFirstExplorer}
         showSwapButton={isDesktop && isFirstExplorer}
         onSwapPanes={handleSwapPanes}
+        isVisible={isDesktop || currentScreen === 'agent'}
       />
     </div>
   );

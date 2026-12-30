@@ -1,6 +1,10 @@
 import { FileViewHistoryEntry } from '../domain/types';
 import { GatewayFileSystemService } from './GatewayFileSystemService';
 import { HistoryAccess } from './HistoryAccess';
+import {
+  clearLastViewedFileIfMatches,
+  recordLastViewedFile,
+} from './LastViewedFileStore';
 
 /**
  * ViewerHistoryStore manages file viewing history via Gateway API.
@@ -21,9 +25,10 @@ export async function getHistory(
 export async function addToHistory(
   gatewayService: GatewayFileSystemService,
   filePath: string,
+  viewedAt: number = Date.now(),
 ): Promise<void> {
   try {
-    await gatewayService.patchHistory(filePath, Date.now());
+    await gatewayService.patchHistory(filePath, viewedAt);
   } catch {
     // Gateway unavailable — silently ignore
   }
@@ -57,9 +62,19 @@ export function createGatewayHistoryAccess(
   gatewayService: GatewayFileSystemService,
 ): HistoryAccess {
   return {
-    addToHistory: (path) => addToHistory(gatewayService, path),
+    addToHistory: async (path) => {
+      const now = Date.now();
+      // Record the pointer even if the Gateway history write fails:
+      // the file was viewed, and startup must know it was the Gateway
+      // side that was viewed last.
+      recordLastViewedFile({ source: 'gateway', path, lastViewedAt: now });
+      await addToHistory(gatewayService, path, now);
+    },
     getHistory: () => getHistory(gatewayService),
-    removeFromHistory: (path) => removeFromHistory(gatewayService, path),
+    removeFromHistory: async (path) => {
+      await removeFromHistory(gatewayService, path);
+      clearLastViewedFileIfMatches('gateway', path);
+    },
     checkFilesExist: (history) => checkHistoryFilesExist(gatewayService, history),
   };
 }

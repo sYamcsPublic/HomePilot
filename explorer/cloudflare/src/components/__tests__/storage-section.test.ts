@@ -44,6 +44,7 @@ function renderSettingsModal(): string {
       g2RuntimeState: 'inactive',
       onStartG2Runtime: () => undefined,
       onStopG2Runtime: () => undefined,
+      onClearWidgetText: async () => false,
     }),
   );
 }
@@ -144,5 +145,43 @@ describe('SettingsModal への表示', () => {
     expect(html).not.toContain('残容量');
     expect(html).not.toContain('あと');
     expect(html).not.toContain('quota');
+  });
+});
+
+describe('SettingsModal ファイルビューア設定', () => {
+  it('「ファイルを開いたときに自動スクロール」が間隔の上にあり、既定は「しない」', () => {
+    const html = renderSettingsModal();
+
+    expect(html).toContain('ファイルを開いたときに自動スクロール');
+    expect(html).toContain('name="autoScrollAutoStartOnOpen"');
+    expect(html.indexOf('ファイルを開いたときに自動スクロール')).toBeLessThan(
+      html.indexOf('自動スクロール間隔'),
+    );
+    // 既定「しない」が checked、「する」は checked でない
+    expect(html).toMatch(/name="autoScrollAutoStartOnOpen" checked="" value="false"/);
+    expect(html).not.toMatch(/name="autoScrollAutoStartOnOpen" checked="" value="true"/);
+  });
+
+  it('保存済み「する」と既存の間隔・量をそのまま表示する', () => {
+    store.set(
+      'homepilot.autoScroll',
+      JSON.stringify({ interval: 40, amount: 'large', autoStartOnOpen: true }),
+    );
+    const html = renderSettingsModal();
+
+    expect(html).toMatch(/name="autoScrollAutoStartOnOpen" checked="" value="true"/);
+    expect(html).toMatch(/name="autoScrollInterval" checked="" value="40"/);
+    expect(html).toMatch(/name="autoScrollAmount" checked="" value="large"/);
+  });
+});
+
+describe('SettingsModal 起動時の画面', () => {
+  it('PWA起動時の画面とグラス起動時の画面を並べて表示する', () => {
+    const html = renderSettingsModal();
+    expect(html).toContain('PWA起動時の画面');
+    expect(html).toContain('グラス起動時の画面');
+    expect(html).toContain('name="pwaStartupScreen"');
+    expect(html).toContain('name="g2StartupScreen"');
+    expect(html).toContain('最後に閲覧したファイル');
   });
 });

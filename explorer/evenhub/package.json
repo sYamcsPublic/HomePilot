@@ -1,7 +1,7 @@
 {
   "name": "homepilot-explorer-eh",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5173",
@@ -9,7 +9,7 @@
     "qr": "npx evenhub qr --http --port 5173",
     "qr:sim": "npx evenhub qr --http --port 5173 --path /?simulator=true",
     "build": "tsc -b && vite build",
-    "pack": "npm run build && npx evenhub pack app.json dist -o HomePilotExplorer.ehpk",
+    "pack": "npm run build && npx evenhub pack app.json dist --sdk-ver 0.0.16 -o HomePilotExplorer.ehpk",
     "preview": "vite preview"
   },
   "dependencies": {

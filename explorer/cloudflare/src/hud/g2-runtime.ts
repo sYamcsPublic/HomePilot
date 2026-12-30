@@ -6,6 +6,7 @@ import {
 import { PageManager, BasePage } from './page-manager';
 import { ExplorerPage } from './pages/explorer-page';
 import { HistoryPage } from './pages/history-page';
+import { FileViewerPage } from './pages/file-viewer-page';
 import { HomePage, G2ConnectionMode } from './pages/home-page';
 import { AgentSessionListPage } from './g2-agent/pages/agent-session-list-page';
 import { AgentModelSelectPage } from './g2-agent/pages/agent-model-select-page';
@@ -16,7 +17,15 @@ import { FileSystemService } from '../services/FileSystemService';
 import { createFileSystemService } from '../services/FileSystemSelection';
 import { HistoryAccess } from '../services/HistoryAccess';
 import { createGatewayHistoryAccess } from '../services/ViewerHistoryStore';
-import { createLocalHistoryAccess } from '../services/LocalHistoryStore';
+import {
+  createLocalHistoryAccess,
+  getHistory as getLocalHistory,
+} from '../services/LocalHistoryStore';
+import { loadLastViewedFile } from '../services/LastViewedFileStore';
+import {
+  selectLastViewedCandidate,
+  resolveLastFileStartupAction,
+} from '../services/LastViewedCandidate';
 import { OpenCodeClient } from '../services/OpenCodeClient';
 import { G2AgentController } from './g2-agent/g2-agent-controller';
 import { AgentStateStore } from './g2-agent/agent-state-store';
@@ -26,18 +35,26 @@ import {
   loadG2StartupScreen,
   resolveG2StartupPage,
 } from '../services/G2StartupScreenSettings';
+import {
+  buildWidgetNoticeTexts,
+  ensureWidgetNoticeIfEmpty,
+  saveWidgetTexts,
+} from './widget-text';
 
 export type G2RuntimeState = 'inactive' | 'starting' | 'active' | 'stopping';
 
 export type G2RuntimeStateListener = (state: G2RuntimeState) => void;
 
-export type G2InitialPage = 'explorer' | 'agent' | 'history' | 'home';
+export type G2InitialPage = 'explorer' | 'agent' | 'history' | 'home' | 'lastFile';
 
 /**
  * Decide which screen the G2 starts on.
  *
  * - Gateway 接続あり → startupScreen 設定に従う（既存動作そのまま）
- * - Gateway 接続なし → startupScreen に関係なく Home へフォールバック
+ * - Gateway 接続なし → Home へフォールバック。ただし 'lastFile' だけは
+ *   例外で、最後に見たのがアプリ（Local）側なら未接続でも開けるため
+ *   候補判定（navigateToLastFileOrHistory）へ進める。最後が自宅PC
+ *   （Gateway）側だった場合は、そちらで Home へ戻す。
  *
  * Gateway 未接続時に explorer / history / agent を起動すると、
  * FileSystem が無いため表示も操作もできず（Double Tap も効かない）、
@@ -50,6 +67,7 @@ export function resolveG2InitialPage(
   configured: G2StartupScreen,
   capabilities: { hasGateway: boolean; hasAgent: boolean },
 ): G2InitialPage {
+  if (configured === 'lastFile') return 'lastFile';
   if (!capabilities.hasGateway) return 'home';
   return resolveG2StartupPage(configured, capabilities);
 }
@@ -167,6 +185,11 @@ export class G2RuntimeManager {
         this.bridge = bridge;
         this.isBridgeProbed = true;
         this.setupBridgeEventListeners();
+        // Dashboard widget: seed the notice text on first use so the
+        // widget never shows a blank card. Fire-and-forget — a failure
+        // here must not block normal startup, and existing body text
+        // is left untouched.
+        ensureWidgetNoticeIfEmpty(bridge).catch(() => {});
         return true;
       }
     } catch (e) {
@@ -183,6 +206,17 @@ export class G2RuntimeManager {
    */
   isBridgeAvailable(): boolean {
     return this.bridge !== null;
+  }
+
+  /**
+   * Clear the dashboard widget text back to the notice text.
+   * Returns false when no bridge is available (plain browser), so the
+   * settings UI can tell the user to operate inside the Even app.
+   */
+  async clearWidgetText(): Promise<boolean> {
+    if (!this.bridge) return false;
+    await saveWidgetTexts(this.bridge, buildWidgetNoticeTexts());
+    return true;
   }
 
   // ── Bridge Event Listeners ────────────────────────────────
@@ -283,8 +317,9 @@ export class G2RuntimeManager {
 
       // 6. Create the initial page according to the startup screen setting
       // Gateway is always initialized before this point (step 3).
-      // Gateway 未接続時は startupScreen 設定に関係なく Home へフォールバックする
-      // (設定値 homepilot.g2StartupScreen は書き換えない)。
+      // Gateway 未接続時は Home へフォールバックする ('lastFile' のみ
+      // Local 候補判定へ進める。設定値 homepilot.g2StartupScreen は
+      // 書き換えない)。
       const startupPage = resolveG2InitialPage(loadG2StartupScreen(), {
         hasGateway: this.isGatewayAvailable(),
         hasAgent: this.g2AgentController !== null,
@@ -304,6 +339,14 @@ export class G2RuntimeManager {
         this.updateStatus('Loading G2 History...');
         this.historyReturnPage = null;
         await this.navigateToHistory();
+      } else if (startupPage === 'lastFile') {
+        // Open the head of the viewing history (the last viewed file)
+        // directly in the viewer; the existing reading-position restore
+        // resumes where the user left off. Empty history / missing file
+        // falls back to the History page (see navigateToLastFileOrHistory).
+        this.updateStatus('Loading G2 Last File...');
+        this.historyReturnPage = null;
+        await this.navigateToLastFileOrHistory();
       } else if (startupPage === 'agent') {
         this.updateStatus('Loading G2 Agent...');
         this.agentReturnPage = null;
@@ -782,7 +825,7 @@ export class G2RuntimeManager {
    * History restores whichever screen was used to enter (Explorer,
    * File Viewer, Agent Session List, or Agent Chat).
    */
-  async navigateToHistory(): Promise<void> {
+  async navigateToHistory(options?: { returnToCurrent?: boolean }): Promise<void> {
     if (!this.pageManager) return;
 
     const fileService = this.resolveActiveFileService();
@@ -798,8 +841,14 @@ export class G2RuntimeManager {
       pageType === 'AgentChatPage';
 
     // Save the current page as the return point (always overwrite so a
-    // stale value left by an earlier History excursion cannot win)
-    if (canReturnToCurrent) {
+    // stale value left by an earlier History excursion cannot win).
+    // With returnToCurrent: false the History page has no origin page:
+    // double-tap there goes to Home instead of back to the current page.
+    // Startup lastFile uses this so viewer -> History -> Home never
+    // cycles back into the viewer.
+    if (options?.returnToCurrent === false) {
+      this.historyReturnPage = null;
+    } else if (canReturnToCurrent) {
       this.historyReturnPage = currentPage || null;
     }
 
@@ -824,6 +873,157 @@ export class G2RuntimeManager {
     );
 
     await this.pageManager.navigateTo(this.historyPage);
+  }
+
+  /**
+   * Startup 'lastFile': open the file viewed most recently across the
+   * app (Local) and the home PC (Gateway) directly in FileViewerPage,
+   * so the existing reading-position restore resumes where the user
+   * left off. Files last opened on the phone PWA count too, because
+   * both entry points record through the same HistoryAccess wrappers.
+   *
+   * The candidate is the newest of:
+   * - the cross-source pointer (LastViewedFileStore), recorded when a
+   *   file is opened — this is what lets startup know the Gateway side
+   *   was viewed last even while the Gateway is unreachable;
+   * - the head of the Local history;
+   * - the head of the Gateway history (only when connected; this also
+   *   picks up files viewed on another device).
+   * Ties go to the pointer. Before the pointer existed, a disconnected
+   * startup with only a Local history opens that Local head (migration).
+   *
+   * Fallbacks (the startup setting itself is never rewritten):
+   * - Last viewed was Gateway but it is unreachable -> Home. An older
+   *   Local file must not be opened as if it were the last viewed.
+   * - No candidate at all -> History page of the reachable side
+   *   (Gateway when connected, Local otherwise).
+   * - The file no longer exists -> History page of the same side, with
+   *   no return point (double-tap there goes to Home). Neither the
+   *   history entry nor the pointer is deleted: a temporarily
+   *   unmounted drive must not lose them.
+   * - Existence check itself fails -> still try to open; a read failure
+   *   lands on the viewer's existing error display, and double-tap
+   *   returns to the same side's History.
+   *
+   * Double-tap in the viewer goes to the same side's History (no
+   * return point), and double-tap in History goes to Home:
+   * viewer -> History -> Home.
+   */
+  private async navigateToLastFileOrHistory(): Promise<void> {
+    if (!this.pageManager) return;
+
+    const hasGateway = this.isGatewayAvailable();
+
+    let gatewayHead = undefined;
+    if (hasGateway && this.gatewayService) {
+      try {
+        gatewayHead = (await createGatewayHistoryAccess(
+          this.gatewayService,
+        ).getHistory())[0];
+      } catch {
+        // Gateway history unreadable: judge from the remaining candidates.
+      }
+    }
+
+    const candidate = selectLastViewedCandidate({
+      pointer: loadLastViewedFile(),
+      localHead: getLocalHistory()[0],
+      gatewayHead,
+    });
+    const action = resolveLastFileStartupAction({ candidate, hasGateway });
+
+    if (action.kind === 'history') {
+      // Nothing viewed yet: show the reachable side's History page.
+      if (action.source === 'gateway') {
+        this.connectionMode = 'gateway';
+      } else if (await this.switchToLocalForLastFile()) {
+        // connectionMode is now 'local'
+      } else {
+        await this.navigateToHome();
+        return;
+      }
+      await this.navigateToHistory({ returnToCurrent: false });
+      return;
+    }
+
+    if (action.kind === 'home') {
+      await this.navigateToHome();
+      return;
+    }
+
+    let fileService: FileSystemService | null;
+    if (action.source === 'local') {
+      if (!(await this.switchToLocalForLastFile())) {
+        await this.navigateToHome();
+        return;
+      }
+      fileService = this.localFileService;
+    } else {
+      this.connectionMode = 'gateway';
+      fileService = this.gatewayService;
+    }
+    const historyAccess = this.resolveHistoryAccess();
+    if (!fileService || !historyAccess) {
+      await this.navigateToHistory({ returnToCurrent: false });
+      return;
+    }
+
+    const lastPath = action.path;
+    try {
+      const existence = await historyAccess.checkFilesExist([
+        { path: lastPath, lastViewedAt: action.lastViewedAt },
+      ]);
+      if (existence.get(lastPath) === false) {
+        await this.navigateToHistory({ returnToCurrent: false });
+        return;
+      }
+    } catch {
+      // Existence unknown: fall through and try to open the file.
+    }
+
+    const fileItem = {
+      id: lastPath,
+      name: lastPath.split(/[\\/]/).pop() || lastPath,
+      type: 'file' as const,
+      path: lastPath,
+    };
+    const backToHistory = async (): Promise<boolean> => {
+      await this.navigateToHistory({ returnToCurrent: false });
+      return true;
+    };
+    const viewerPage = new FileViewerPage(
+      fileItem,
+      fileService,
+      backToHistory,
+      undefined,
+      this.showAgentEntries()
+        ? () => this.navigateToAgentFromExplorer()
+        : undefined,
+      this.connectionMode === 'gateway' ? this.gatewayService : null,
+      async () => {
+        await this.navigateToHistory({ returnToCurrent: false });
+      },
+      historyAccess,
+      () => this.navigateToHome(),
+    );
+    await this.pageManager.navigateTo(viewerPage);
+  }
+
+  /**
+   * Prepare the Local side for startup 'lastFile': create the Local
+   * file service and switch connectionMode to 'local', so the viewer
+   * uses the Local reading position, offers no Agent entry, and
+   * double-tap returns to the Local History page.
+   */
+  private async switchToLocalForLastFile(): Promise<boolean> {
+    try {
+      const service = await this.resolveFileService('local');
+      if (!service) return false;
+    } catch {
+      return false;
+    }
+    this.connectionMode = 'local';
+    return true;
   }
 
   /**

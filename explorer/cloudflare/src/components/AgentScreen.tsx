@@ -4,6 +4,14 @@ import { OpenCodeSessionInfo, OpenCodeProviderModel, AgentContext } from '../dom
 import { useOpenCode, OpenCodeMessageWithParts } from '../hooks/useOpenCode';
 import { OpenCodeClient } from '../services/OpenCodeClient';
 import { useSpeechRecognition } from '../hooks/useSpeechRecognition';
+import {
+  connectionKeyFor,
+  shouldConnect,
+  shouldLoadAfterConnect,
+  shouldRefetchOnShow,
+  nextFetchedKeyAfterResult,
+  sessionListDisplay,
+} from '../services/AgentSessionAutoLoad';
 import { Navbar } from './Navbar';
 import { ContextActionMenu, ContextActionMenuItem } from './ContextActionMenu';
 import { RenameDialog } from './RenameDialog';
@@ -20,6 +28,8 @@ interface AgentScreenProps {
   showSettingsButton?: boolean;
   showSwapButton?: boolean;
   onSwapPanes?: () => void;
+  /** False while the pane is mounted but hidden (mobile layout). */
+  isVisible?: boolean;
 }
 
 export const AgentScreen: React.FC<AgentScreenProps> = ({
@@ -34,11 +44,11 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   showSettingsButton,
   showSwapButton,
   onSwapPanes,
+  isVisible = true,
 }) => {
   const [state, actions] = useOpenCode();
   const [showSessionList, setShowSessionList] = useState<boolean>(true);
   const [inputValue, setInputValue] = useState<string>('');
-  const [connected, setConnected] = useState<boolean>(false);
   const [showArchivedSessions, setShowArchivedSessions] = useState<boolean>(false);
   const [operatingSessionId, setOperatingSessionId] = useState<string | null>(null);
   const [selectedSessionIds, setSelectedSessionIds] = useState<Set<string>>(new Set());
@@ -89,20 +99,114 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
 
   const canGoBack = showSessionList ? false : !!selectedSessionID;
 
-  const hasFetchedSessionsRef = useRef<boolean>(false);
-  useEffect(() => {
-    if (!hasFetchedSessionsRef.current) {
-      hasFetchedSessionsRef.current = true;
-      actions.refreshAllSessions();
-    }
-  }, [actions]);
+  // Auto-load the session list: connect first, then fetch. Fetching
+  // before connecting used to no-op and stay marked as done, leaving an
+  // empty list until the reload button was pressed.
+  const connectionKey = connectionKeyFor(gatewayUrl, gatewayToken);
+  const connectedKeyRef = useRef<string | null>(null);
+  const fetchedKeyRef = useRef<string | null>(null);
+  const inFlightKeyRef = useRef<string | null>(null);
+  const [hasLoadedSessions, setHasLoadedSessions] = useState<boolean>(false);
+  const [sessionLoadFailed, setSessionLoadFailed] = useState<boolean>(false);
 
-  useEffect(() => {
-    if (gatewayUrl && gatewayToken && !connected) {
+  const loadSessions = useCallback(
+    async (key: string) => {
+      if (inFlightKeyRef.current === key) return;
+      inFlightKeyRef.current = key;
+      try {
+        const success = await actions.refreshAllSessions();
+        fetchedKeyRef.current = nextFetchedKeyAfterResult({
+          key,
+          success,
+          connectedKey: connectedKeyRef.current,
+          currentFetchedKey: fetchedKeyRef.current,
+        });
+        if (connectedKeyRef.current === key) {
+          if (success) {
+            setHasLoadedSessions(true);
+            setSessionLoadFailed(false);
+          } else {
+            // Not marked as loaded: the next showing, reconnect, or
+            // manual reload retries.
+            setSessionLoadFailed(true);
+          }
+        }
+      } finally {
+        if (inFlightKeyRef.current === key) {
+          inFlightKeyRef.current = null;
+        }
+      }
+    },
+    [actions],
+  );
+
+  const loadSessionsForCurrentConnection = useCallback(() => {
+    if (!connectionKey) return;
+    if (shouldConnect({ connectionKey, connectedKey: connectedKeyRef.current })) {
       actions.connect(gatewayUrl, gatewayToken);
-      setConnected(true);
+      connectedKeyRef.current = connectionKey;
+      fetchedKeyRef.current = null;
+      setHasLoadedSessions(false);
+      setSessionLoadFailed(false);
     }
-  }, [gatewayUrl, gatewayToken, connected, actions]);
+    void loadSessions(connectionKey);
+  }, [connectionKey, gatewayUrl, gatewayToken, actions, loadSessions]);
+
+  // Initial load and reconnects: runs when the connection info arrives
+  // or changes, after connecting so the client exists.
+  useEffect(() => {
+    if (!connectionKey) {
+      connectedKeyRef.current = null;
+      fetchedKeyRef.current = null;
+      return;
+    }
+    if (
+      shouldConnect({ connectionKey, connectedKey: connectedKeyRef.current }) ||
+      shouldLoadAfterConnect({
+        connectionKey,
+        connectedKey: connectedKeyRef.current,
+        fetchedKey: fetchedKeyRef.current,
+        inFlightKey: inFlightKeyRef.current,
+      })
+    ) {
+      loadSessionsForCurrentConnection();
+    }
+  }, [connectionKey, loadSessionsForCurrentConnection]);
+
+  // Refetch when the agent pane becomes visible (mobile pane switch,
+  // PWA startup screen). Desktop keeps the pane visible, so the initial
+  // load above covers it.
+  const wasVisibleRef = useRef<boolean>(false);
+  useEffect(() => {
+    const becameVisible = isVisible && !wasVisibleRef.current;
+    wasVisibleRef.current = isVisible;
+    if (
+      shouldRefetchOnShow({
+        becameVisible,
+        connectionKey,
+        inFlightKey: inFlightKeyRef.current,
+      })
+    ) {
+      loadSessionsForCurrentConnection();
+    }
+  }, [isVisible, connectionKey, loadSessionsForCurrentConnection]);
+
+  // Refetch when returning from a chat to the session list, matching
+  // the glasses side which refreshes on every list showing.
+  const wasShowingSessionListRef = useRef<boolean>(true);
+  useEffect(() => {
+    const becameVisible = showSessionList && !wasShowingSessionListRef.current;
+    wasShowingSessionListRef.current = showSessionList;
+    if (
+      shouldRefetchOnShow({
+        becameVisible,
+        connectionKey,
+        inFlightKey: inFlightKeyRef.current,
+      })
+    ) {
+      loadSessionsForCurrentConnection();
+    }
+  }, [showSessionList, connectionKey, loadSessionsForCurrentConnection]);
 
   useEffect(() => {
     if (showSessionList || !selectedSessionID) {
@@ -277,7 +381,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
     if (selectedSessionID && !showSessionList) {
       actions.refreshMessages();
     } else {
-      actions.refreshAllSessions();
+      loadSessionsForCurrentConnection();
     }
   });
 
@@ -404,17 +508,27 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   };
 
   const handleToggleArchived = () => {
-    setShowArchivedSessions((prev) => {
-      const next = !prev;
-      setSelectedSessionIds(new Set());
-      if (next) {
-        actions.refreshArchivedSessions();
-      }
-      return next;
-    });
+    const next = !showArchivedSessions;
+    setShowArchivedSessions(next);
+    setSelectedSessionIds(new Set());
+    if (next) {
+      loadSessionsForCurrentConnection();
+    }
   };
 
   const isChatView = !showSessionList && !!selectedSessionID;
+  const activeSessionListDisplay = sessionListDisplay({
+    itemCount: sessions.length,
+    isLoading: isLoadingSessions,
+    hasLoaded: hasLoadedSessions,
+    loadFailed: sessionLoadFailed,
+  });
+  const archivedSessionListDisplay = sessionListDisplay({
+    itemCount: archivedSessions.length,
+    isLoading: isLoadingArchivedSessions,
+    hasLoaded: hasLoadedSessions,
+    loadFailed: sessionLoadFailed,
+  });
   const selectedSessionCount = selectedSessionIds.size;
   const sessionListMenuItems: ContextActionMenuItem[] = showArchivedSessions
     ? [
@@ -898,7 +1012,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
             </div>
             {showArchivedSessions ? (
               <>
-                {isLoadingArchivedSessions && archivedSessions.length === 0 && (
+                {archivedSessionListDisplay === 'loading' && (
                   <div className="oc-loading">Loading archived sessions...</div>
                 )}
                 {archivedSessions.map((session) => {
@@ -925,7 +1039,12 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                     </div>
                   );
                 })}
-                {archivedSessions.length === 0 && !isLoadingArchivedSessions && (
+                {archivedSessionListDisplay === 'error' && (
+                  <div className="agent-session-empty">
+                    Failed to load sessions. Use the reload button to try again.
+                  </div>
+                )}
+                {archivedSessionListDisplay === 'empty' && (
                   <div className="agent-session-empty">
                     No archived sessions.
                   </div>
@@ -933,7 +1052,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
               </>
             ) : (
               <>
-                {isLoadingSessions && sessions.length === 0 && (
+                {activeSessionListDisplay === 'loading' && (
                   <div className="oc-loading">Loading sessions...</div>
                 )}
                 {sessions.map((session) => {
@@ -966,7 +1085,12 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                     </div>
                   );
                 })}
-                {sessions.length === 0 && !isLoadingSessions && (
+                {activeSessionListDisplay === 'error' && (
+                  <div className="agent-session-empty">
+                    Failed to load sessions. Use the reload button to try again.
+                  </div>
+                )}
+                {activeSessionListDisplay === 'empty' && (
                   <div className="agent-session-empty">
                     No sessions yet. Create one to get started.
                   </div>

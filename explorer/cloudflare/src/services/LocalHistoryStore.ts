@@ -1,6 +1,10 @@
 import { FileViewHistoryEntry } from '../domain/types';
 import { HistoryAccess } from './HistoryAccess';
 import { LocalFileSystemService } from './LocalFileSystemService';
+import {
+  clearLastViewedFileIfMatches,
+  recordLastViewedFile,
+} from './LastViewedFileStore';
 
 const STORAGE_KEY = 'homepilot.localFileHistory';
 
@@ -32,9 +36,9 @@ function save(history: FileViewHistoryEntry[]): void {
   }
 }
 
-export function addToHistory(path: string): void {
+export function addToHistory(path: string, viewedAt: number = Date.now()): void {
   const next = getHistory().filter((entry) => entry.path !== path);
-  next.unshift({ path, lastViewedAt: Date.now() });
+  next.unshift({ path, lastViewedAt: viewedAt });
   save(next.slice(0, LOCAL_HISTORY_MAX_ENTRIES));
 }
 
@@ -47,7 +51,11 @@ export function removeFromHistory(path: string): void {
 }
 
 export function clearHistory(): void {
+  const paths = getHistory().map((entry) => entry.path);
   save([]);
+  // A pointer to a Local file no longer has a history behind it; a
+  // pointer to a Gateway file is unaffected.
+  for (const path of paths) clearLastViewedFileIfMatches('local', path);
 }
 
 export async function checkHistoryFilesExist(
@@ -66,11 +74,14 @@ export async function checkHistoryFilesExist(
 export function createLocalHistoryAccess(service: LocalFileSystemService): HistoryAccess {
   return {
     addToHistory: async (path) => {
-      addToHistory(path);
+      const now = Date.now();
+      addToHistory(path, now);
+      recordLastViewedFile({ source: 'local', path, lastViewedAt: now });
     },
     getHistory: async () => getHistory(),
     removeFromHistory: async (path) => {
       removeFromHistory(path);
+      clearLastViewedFileIfMatches('local', path);
     },
     checkFilesExist: (history) => checkHistoryFilesExist(service, history),
   };

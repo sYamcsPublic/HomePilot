@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useMemo } from 'react';
 import {
   OpenCodeSessionInfo,
   OpenCodeMessageInfo,
@@ -116,7 +116,8 @@ export interface OpenCodeActions {
   connect: (gatewayUrl: string, gatewayToken: string) => void;
   disconnect: () => void;
   refreshSessions: () => Promise<void>;
-  refreshAllSessions: () => Promise<void>;
+  /** Resolves true only when the session list was actually loaded. */
+  refreshAllSessions: () => Promise<boolean>;
   refreshArchivedSessions: () => Promise<void>;
   refreshMessages: () => Promise<void>;
   selectSession: (sessionID: string) => Promise<void>;
@@ -161,7 +162,11 @@ export function useOpenCode(): [OpenCodeState, OpenCodeActions] {
   const processingDataRef = useRef<Record<string, ProcessingEntry>>(processingData);
 
   const getClient = useCallback((gatewayUrl: string, gatewayToken: string): OpenCodeClient => {
-    if (!clientRef.current || clientRef.current.getGatewayUrl() !== gatewayUrl) {
+    if (
+      !clientRef.current ||
+      clientRef.current.getGatewayUrl() !== gatewayUrl ||
+      clientRef.current.getGatewayToken() !== gatewayToken
+    ) {
       clientRef.current = new OpenCodeClient({ gatewayUrl, gatewayToken });
     }
     return clientRef.current;
@@ -193,9 +198,9 @@ export function useOpenCode(): [OpenCodeState, OpenCodeActions] {
     }
   }, []);
 
-  const refreshAllSessions = useCallback(async () => {
+  const refreshAllSessions = useCallback(async (): Promise<boolean> => {
     const client = clientRef.current;
-    if (!client) return;
+    if (!client) return false;
     setState((prev) => ({ ...prev, isLoadingSessions: true, isLoadingArchivedSessions: true, error: null }));
     try {
       const all = await client.getAllSessions();
@@ -213,6 +218,7 @@ export function useOpenCode(): [OpenCodeState, OpenCodeActions] {
       const twentyFourHoursAgo = Date.now() - 24 * 60 * 60 * 1000;
       const recentSessions = sessions.filter((s) => (s.time?.updated ?? 0) >= twentyFourHoursAgo);
       syncSessionStates(recentSessions);
+      return true;
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'Failed to load sessions';
       setState((prev) => ({
@@ -221,6 +227,7 @@ export function useOpenCode(): [OpenCodeState, OpenCodeActions] {
         isLoadingArchivedSessions: false,
         error: msg,
       }));
+      return false;
     }
   }, []);
 
@@ -770,28 +777,56 @@ export function useOpenCode(): [OpenCodeState, OpenCodeActions] {
     }));
   }, []);
 
-  const actions: OpenCodeActions = {
-    connect,
-    disconnect,
-    refreshSessions,
-    refreshAllSessions,
-    refreshArchivedSessions,
-    refreshMessages,
-    selectSession,
-    clearSelection,
-    createSession,
-    sendMessage,
-    respondPermission,
-    respondQuestion,
-    archiveSession,
-    restoreSession,
-    deleteSession,
-    renameSession,
-    syncSessionStates,
-    refreshPendingPermissions,
-    refreshPendingQuestions,
-    getClient: () => clientRef.current,
-  };
+  const getCurrentClient = useCallback(() => clientRef.current, []);
+
+  // Stable identity so effects in AgentScreen only rerun when their real
+  // inputs change, not on every render.
+  const actions: OpenCodeActions = useMemo(
+    () => ({
+      connect,
+      disconnect,
+      refreshSessions,
+      refreshAllSessions,
+      refreshArchivedSessions,
+      refreshMessages,
+      selectSession,
+      clearSelection,
+      createSession,
+      sendMessage,
+      respondPermission,
+      respondQuestion,
+      archiveSession,
+      restoreSession,
+      deleteSession,
+      renameSession,
+      syncSessionStates,
+      refreshPendingPermissions,
+      refreshPendingQuestions,
+      getClient: getCurrentClient,
+    }),
+    [
+      connect,
+      disconnect,
+      refreshSessions,
+      refreshAllSessions,
+      refreshArchivedSessions,
+      refreshMessages,
+      selectSession,
+      clearSelection,
+      createSession,
+      sendMessage,
+      respondPermission,
+      respondQuestion,
+      archiveSession,
+      restoreSession,
+      deleteSession,
+      renameSession,
+      syncSessionStates,
+      refreshPendingPermissions,
+      refreshPendingQuestions,
+      getCurrentClient,
+    ],
+  );
 
   return [state, actions];
 }

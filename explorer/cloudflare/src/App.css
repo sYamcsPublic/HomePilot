@@ -621,6 +621,17 @@
   gap: 16px;
 }
 
+/* Startup screen choices: vertical list so long Japanese labels
+   never wrap character-by-character in the narrow Even app browser. */
+.settings-radio-group-vertical {
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-radio-group-vertical .settings-radio {
+  white-space: nowrap;
+}
+
 .settings-radio {
   display: inline-flex;
   align-items: center;
