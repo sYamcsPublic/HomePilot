@@ -55,7 +55,7 @@ import {
   PWA_STARTUP_GATEWAY_TIMEOUT_MS,
 } from './services/PwaStartup';
 import type { HistoryAccess } from './services/HistoryAccess';
-import { formatBatRunResult, isBatFilePath } from './services/BatRun';
+import { batRunDisplayName, formatBatRunResult, isBatFilePath } from './services/BatRun';
 import './App.css';
 
 type PaneType = 'explorer' | 'agent';
@@ -1816,7 +1816,7 @@ export function App() {
         progressLabel={currentScreen === 'file_viewer' ? viewerProgressLabel : null}
         mode="explorer"
         rootPath={getRootPath()}
-        title={currentScreen === 'file_viewer' && selectedFile ? selectedFile.name : undefined}
+        title={currentScreen === 'file_viewer' && selectedFile ? batRunDisplayName(selectedFile.name, isRunningBat) : undefined}
         onBack={handleExplorerBack}
         canGoBack={canExplorerGoBack()}
         onReload={handleExplorerReload}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatBatRunResult, isBatFilePath } from '../BatRun';
+import { batRunDisplayName, formatBatRunResult, isBatFilePath } from '../BatRun';
 
 describe('BatRun', () => {
   it('detects bat files case-insensitively', () => {
@@ -7,6 +7,10 @@ describe('BatRun', () => {
     expect(isBatFilePath('C:\\hp1\\RUN-JOB.BAT')).toBe(true);
     expect(isBatFilePath('C:\\hp1\\note.txt')).toBe(false);
     expect(isBatFilePath(null)).toBe(false);
+  });
+  it('shows Run... next to the file name only while running', () => {
+    expect(batRunDisplayName('run-job.bat', true)).toBe('run-job.bat Run...');
+    expect(batRunDisplayName('run-job.bat', false)).toBe('run-job.bat');
   });
   it('formats exit code and output', () => {
     expect(formatBatRunResult({

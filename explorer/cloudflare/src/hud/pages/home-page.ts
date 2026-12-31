@@ -144,9 +144,6 @@ export class HomePage extends BasePage {
     await this.bridge.shutDownPageContainer(1);
   }
 
-  public async onLongPress() {
-    // Reserved for future Voice Input
-  }
 
   public async onMenuItemClick(menuId: string) {
     switch (menuId) {

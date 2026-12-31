@@ -103,7 +103,13 @@ export abstract class BasePage {
   public onScrollDown(_event?: unknown) {}
   public onClick(_event?: unknown) {}
   public onDoubleClick(_event?: unknown) {}
-  public onLongPress(_event?: unknown) {}
+  /**
+   * Long Press shows the system exit confirmation on every page except
+   * AgentChatPage, which overrides this to start voice input.
+   */
+  public async onLongPress(_event?: unknown) {
+    await this.bridge.shutDownPageContainer(1);
+  }
   public onLongPressRelease(_event?: unknown) {}
   public onMenuItemClick(_menuId: string, _event?: unknown) {}
 

@@ -170,6 +170,8 @@ The Context Menu is the main way to move between G2 screens. Every screen except
 Home screen offers a **"ホーム画面へ"** entry as the **first** item, which returns to the
 Home screen. This is independent from the Double Tap navigation described in
 [Section 7](#7-g2-navigation-concept).
+Long Press shows the system exit confirmation on every screen except the Agent
+chat, where it starts voice input.
 
 ---
 
@@ -999,7 +1001,7 @@ HomePilotは2つのファイルシステムを提供しており、どちらもP
 - 名前変更・移動・複製・削除
 - ファイル・フォルダのアップロード（フォルダ単位も含む）
 - 単一ファイル・複数ファイル・フォルダ（ZIP）のダウンロード
-- 開いている `.bat` ファイルの実行（Gateway経由、PWA三点メニューとグラスメニュー末尾の「実行」。bat以外では無効／非表示、作業フォルダはbatのあるフォルダ、120秒タイムアウト、終了コードと出力を返却）
+- 開いている `.bat` ファイルの実行（Gateway経由、PWA三点メニューとグラスメニュー末尾の「実行」。bat以外では無効／非表示、作業フォルダはbatのあるフォルダ、120秒タイムアウト、終了コードと出力を返却。実行中はPWA・グラスともファイル名の近くに `Run...` と表示）
 - テキストファイルをビューア上で編集し、そのまま保存
 
 #### アプリ内Local FileSystem
@@ -1112,6 +1114,8 @@ G2固有の操作体系に合わせ、
 画面間を移動する主な手段がコンテキストメニューです。ホーム画面以外のすべての画面で、
 コンテキストメニューの **先頭** に「ホーム画面へ」が並びます。これを選ぶとホーム画面へ
 戻ります。[7章](#7-g2ナビゲーション) で説明するDouble Tapによる移動とは別の操作です。
+Long Pressは、エージェントチャット（音声入力開始）以外のすべての画面で
+アプリ終了確認ダイアログを表示します。
 
 ---
 

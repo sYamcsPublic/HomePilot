@@ -10,6 +10,9 @@ const CHAT_MAX_LINES = 9;
 const CHAT_MAX_WIDTH = 56;
 const SCROLL_STEP = 8;
 
+/** Same empty-chat wording as the PWA AgentScreen. */
+export const AGENT_CHAT_EMPTY_TEXT = "Start a conversation with OpenCode.";
+
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 function formatDateTime(ts?: number): string {
@@ -294,6 +297,12 @@ export class AgentChatPage extends BasePage {
   }
 
   private buildWrappedLines(): void {
+    if (!this.chatText) {
+      // Empty chat: keep zero lines so render() shows the empty text
+      // instead of one blank line ("".split("\n") is [""]).
+      this.wrappedLines = [];
+      return;
+    }
     const lines = this.chatText.split("\n");
     this.wrappedLines = [];
     for (const line of lines) {
@@ -505,7 +514,7 @@ export class AgentChatPage extends BasePage {
       } else {
         bodyContent = this.wrappedLines.length > 0
           ? this.wrappedLines.slice(this.scrollLine, Math.min(this.scrollLine + CHAT_MAX_LINES, this.wrappedLines.length)).join("\n")
-          : "  (No messages yet)";
+          : AGENT_CHAT_EMPTY_TEXT;
       }
     } else if (isQuestionMode && currentQuestion) {
       bodyContent = this.buildQuestionBody(currentQuestion);
@@ -541,7 +550,7 @@ export class AgentChatPage extends BasePage {
 
       const end = Math.min(this.scrollLine + CHAT_MAX_LINES, this.wrappedLines.length);
       const visibleLines = this.wrappedLines.slice(this.scrollLine, end);
-      bodyContent = visibleLines.length > 0 ? visibleLines.join("\n") : "  (No messages yet)";
+      bodyContent = visibleLines.some((line) => line.trim().length > 0) ? visibleLines.join("\n") : AGENT_CHAT_EMPTY_TEXT;
     }
 
     const bodyProp = new TextContainerProperty({

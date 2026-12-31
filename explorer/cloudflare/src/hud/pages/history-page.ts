@@ -220,9 +220,6 @@ export class HistoryPage extends BasePage {
     }
   }
 
-  public async onLongPress() {
-    // Reserved for future Voice Input
-  }
 
   public async onMenuItemClick(menuId: string) {
     if (await this.handleCommonMenuItem(menuId)) return;

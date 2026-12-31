@@ -816,9 +816,6 @@ export class FileViewerPage extends BasePage {
     this.flushPositionSave();
   }
 
-  public async onLongPress() {
-    // G2-2: Long Press is reserved for future Voice Input
-  }
 
   private async runBatFile(): Promise<void> {
     if (!this.gatewayService || !isBatFilePath(this.file.path) || this.batRunState === "running") return;

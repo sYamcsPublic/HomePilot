@@ -141,9 +141,6 @@ export class AgentModelSelectPage extends BasePage {
     await this.onReturnToSessionList();
   }
 
-  public async onLongPress() {
-    // Future: Voice Input
-  }
 
   public async onMenuItemClick(menuId: string) {
     await this.handleCommonMenuItem(menuId);

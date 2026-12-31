@@ -201,9 +201,6 @@ export class AgentSessionListPage extends BasePage {
     await this.bridge.shutDownPageContainer(1);
   }
 
-  public async onLongPress() {
-    // Future: Voice Input
-  }
 
   public async onMenuItemClick(menuId: string) {
     if (await this.handleCommonMenuItem(menuId)) return;

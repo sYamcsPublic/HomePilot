@@ -14,6 +14,11 @@ export function isBatFilePath(path: string | null | undefined): boolean {
   return typeof path === 'string' && /\.bat$/i.test(path);
 }
 
+/** File-name label while a .bat runs, matching the glasses header (" Run..."). */
+export function batRunDisplayName(name: string, isRunning: boolean): string {
+  return isRunning ? `${name} Run...` : name;
+}
+
 export function formatBatRunResult(result: BatRunResult): string {
   const lines = [
     result.timedOut

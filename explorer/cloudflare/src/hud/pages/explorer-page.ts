@@ -251,9 +251,6 @@ export class ExplorerPage extends BasePage {
     }
   }
 
-  public async onLongPress() {
-    // G2-2: Long Press is reserved for future Voice Input
-  }
 
   public async onMenuItemClick(menuId: string) {
     if (await this.handleCommonMenuItem(menuId)) return;
