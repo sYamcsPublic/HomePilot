@@ -55,6 +55,7 @@ import {
   PWA_STARTUP_GATEWAY_TIMEOUT_MS,
 } from './services/PwaStartup';
 import type { HistoryAccess } from './services/HistoryAccess';
+import { formatBatRunResult, isBatFilePath } from './services/BatRun';
 import './App.css';
 
 type PaneType = 'explorer' | 'agent';
@@ -169,6 +170,7 @@ export function App() {
   const [isExplorerReady, setIsExplorerReady] = useState<boolean>(false);
 
   // Toast state
+  const [isRunningBat, setIsRunningBat] = useState(false);
   const [toast, setToast] = useState<{ message: string; detail?: string } | null>(null);
 
   // Sort mode state
@@ -750,6 +752,20 @@ export function App() {
   const canCopyToPc =
     fileService instanceof LocalFileSystemService && resolveConfig().mode === 'gateway';
 
+  const handleRunBatFile = useCallback(async () => {
+    if (!selectedFile || !isGatewayService(fileService) || !isBatFilePath(selectedFile.path) || isRunningBat) return;
+    if (!window.confirm(`${selectedFile.name} を実行しますか？`)) return;
+    setIsRunningBat(true);
+    try {
+      const result = await fileService.runBatFile(selectedFile.path);
+      alert(formatBatRunResult(result));
+    } catch (e: any) {
+      alert(`実行に失敗しました: ${e.message}`);
+    } finally {
+      setIsRunningBat(false);
+    }
+  }, [fileService, isRunningBat, selectedFile]);
+
   const actionMenuItems: ContextActionMenuItem[] = currentScreen === 'file_viewer' && selectedFile
     ? (fileEditing
         ? [
@@ -758,6 +774,11 @@ export function App() {
               onClick: () => {
                 handleDownloadForPaths([selectedFile.path], selectedFile.name);
               },
+            },
+            {
+              label: '実行',
+              disabled: true,
+              onClick: () => {},
             },
             {
               // Rename during editing would desync the edit buffer and the file.
@@ -819,6 +840,13 @@ export function App() {
                   },
                 ]
               : []),
+            {
+              label: isRunningBat ? '実行中…' : '実行',
+              disabled: !isGatewayService(fileService) || !isBatFilePath(selectedFile.path) || isRunningBat,
+              onClick: () => {
+                handleRunBatFile();
+              },
+            },
             {
               label: '名前を変更',
               onClick: () => {

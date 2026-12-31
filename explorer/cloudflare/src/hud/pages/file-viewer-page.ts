@@ -9,6 +9,7 @@ import { getG2SharedPosition, saveG2SharedPosition } from "../services/g2-shared
 import { getLocalReadingPosition, saveLocalReadingPosition } from "../../services/LocalReadingPositionStore";
 import { formatProgressLabel } from "../../utils/progressLabel";
 import { buildWidgetTexts, saveWidgetTexts } from "../widget-text";
+import { isBatFilePath } from "../../services/BatRun";
 
 export const G2_VIEWER_LINES = 9;
 export const G2_VIEWER_MAX_WIDTH = 56;
@@ -110,6 +111,8 @@ export class FileViewerPage extends BasePage {
   // saved widget text, and only when the visible 9 lines actually change
   // (the ~400ms auto-scroll tick re-renders without saving).
   private loadSucceeded: boolean = false;
+  private batRunState: "idle" | "running" | "done" | "error" = "idle";
+  private batExitCode: number | null = null;
   private lastWidgetBodyText: string | null = null;
 
   // Debounced shared position save (prevents excessive Gateway PATCH on every scroll)
@@ -433,6 +436,9 @@ export class FileViewerPage extends BasePage {
       { id: "bottom", title: "末尾へ" },
       { id: "scrollInvert", title: "スクロール操作反転" },
     );
+    if (this.gatewayService && isBatFilePath(this.file.path)) {
+      menuList.push({ id: "runBat", title: this.batRunState === "running" ? "実行中…" : "実行" });
+    }
     this.addHomeMenuItem(menuList);
     const menuObject = { menuList };
 
@@ -502,7 +508,14 @@ export class FileViewerPage extends BasePage {
     }
     // 通常時: 従来通り 1 つのヘッダー (containerTotalNum = 2)
     const scrollMode = this.scrollInverted ? 's' : 'k';
-    const pageIndicator = `${formatProgressLabel(this.currentProgress())}${scrollMode}`;
+    const runIndicator = this.batRunState === "running"
+      ? " Run..."
+      : this.batRunState === "done"
+        ? ` Run:${this.batExitCode ?? "?"}`
+        : this.batRunState === "error"
+          ? " Run:ERR"
+          : "";
+    const pageIndicator = `${formatProgressLabel(this.currentProgress())}${scrollMode}${runIndicator}`;
 
     const headerProp = new TextContainerProperty({
       containerID: 1,
@@ -807,6 +820,24 @@ export class FileViewerPage extends BasePage {
     // G2-2: Long Press is reserved for future Voice Input
   }
 
+  private async runBatFile(): Promise<void> {
+    if (!this.gatewayService || !isBatFilePath(this.file.path) || this.batRunState === "running") return;
+    this.batRunState = "running";
+    this.batExitCode = null;
+    this.notifyStatus(`Running ${this.file.name}...`);
+    if (this.renderPage) await this.renderPage();
+    try {
+      const result = await this.gatewayService.runBatFile(this.file.path);
+      this.batExitCode = result.exitCode;
+      this.batRunState = result.ok ? "done" : "error";
+      this.notifyStatus(`Bat finished: exit ${result.exitCode ?? "unknown"}`);
+    } catch (e) {
+      this.batRunState = "error";
+      this.notifyStatus(`Bat failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (this.renderPage) await this.renderPage();
+  }
+
   public async onMenuItemClick(menuId: string) {
     if (await this.handleCommonMenuItem(menuId)) return;
     switch (menuId) {
@@ -840,6 +871,9 @@ export class FileViewerPage extends BasePage {
         this.flushPositionSave();
         this.saveWidgetTextIfChanged();
         if (this.renderPage) await this.renderPage();
+        break;
+      case "runBat":
+        await this.runBatFile();
         break;
       case "scrollInvert":
         this.scrollInverted = !this.scrollInverted;

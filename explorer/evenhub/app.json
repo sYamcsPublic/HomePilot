@@ -2,7 +2,7 @@
   "package_id": "com.evenrealities.homepilot",
   "name": "Home Pilot",
   "edition": "202601",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "min_app_version": "2.5.0",
   "min_sdk_version": "0.0.16",
   "tagline": "Explore Home PC Files on Even Realities G2",
@@ -16,8 +16,8 @@
   ],
   "permissions": [
     {
-        "name": "g2-microphone",
-        "desc": "Use the G2 microphone for voice input to interact with the HomePilot AI Agent."
+      "name": "g2-microphone",
+      "desc": "Use the G2 microphone for voice input to interact with the HomePilot AI Agent."
     }
   ]
 }

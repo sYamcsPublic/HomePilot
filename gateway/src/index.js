@@ -4,7 +4,7 @@ import { generateToken, verifyToken } from './token.js';
 import {
   json, noContent, errorResponse,
   handleHealth, handleRoot, handleDirectory, handleFile, handleFileWrite,
-  handleRename, handleDelete, handleMkdir,
+  handleRename, handleDelete, handleMkdir, handleRunBat,
   handleMove, handleCopy,
   handleDownloadGet, handleDownloadPost,
   handleUpload,
@@ -142,6 +142,16 @@ async function handleRequest(request, response) {
   }
 
   // --- Filesystem Operations ---
+  if (path === '/api/fs/run-bat') {
+    if (!verifyToken(requestToken, token)) {
+      return errorResponse(response, 401, 'UNAUTHORIZED', 'Authentication required.');
+    }
+    if (request.method !== 'POST') {
+      return errorResponse(response, 405, 'METHOD_NOT_ALLOWED', 'Only POST is allowed.');
+    }
+    return handleRunBat(request, response);
+  }
+
   if (path === '/api/fs/rename') {
     if (!verifyToken(requestToken, token)) {
       return errorResponse(response, 401, 'UNAUTHORIZED', 'Authentication required.');

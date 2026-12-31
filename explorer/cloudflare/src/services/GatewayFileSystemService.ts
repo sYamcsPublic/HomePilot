@@ -1,5 +1,6 @@
 import { FileSystemItem, SharedViewerState } from '../domain/types';
 import { FileSystemService, MoveCopyResult, UploadItem, UploadResult } from './FileSystemService';
+import type { BatRunResult } from './BatRun';
 
 export class GatewayFileSystemService implements FileSystemService {
   private baseUrl: string;
@@ -171,6 +172,15 @@ export class GatewayFileSystemService implements FileSystemService {
   }
 
   // ── Filesystem Operations ────────────────────────────────
+
+  async runBatFile(path: string): Promise<BatRunResult> {
+    const res = await this.requestWithBody('POST', '/api/fs/run-bat', { path });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error?.message || `Failed to run bat file: ${res.status}`);
+    }
+    return data as BatRunResult;
+  }
 
   async renameItem(path: string, newName: string): Promise<string> {
     const res = await this.requestWithBody('POST', '/api/fs/rename', { path, newName });

@@ -63,7 +63,11 @@ export class AgentChatPage extends BasePage {
   private scrollLine: number = 0;
   private modelName: string = "Agent";
   private stateUnsubscribe: (() => void) | null = null;
-  private scrollInverted: boolean = false;
+  // Default to keyboard mode (header "k"), matching FileViewerPage.
+  // This page's inverted flag has the opposite polarity to the viewer's,
+  // so true here gives the same up/down direction as viewer "k".
+  // The mode is not persisted, so there is no saved setting to migrate.
+  private scrollInverted: boolean = true;
   private scrollToBottomAfterSend: boolean = false;
   private hasRenderedOnce: boolean = false;
   private agentCreatedCache: Map<string, number> = new Map();

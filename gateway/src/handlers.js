@@ -10,6 +10,7 @@ import archiver from 'archiver';
 import { CONFIG } from './config.js';
 import { validatePath, isTextFile } from './pathValidator.js';
 import { getHiddenEntryPaths } from './hiddenFiles.js';
+import { runBatFile } from './batRunner.js';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -528,6 +529,21 @@ export async function handleViewerStateDeleteHistory(request, response, url) {
 }
 
 // --- Rename ---
+
+export async function handleRunBat(request, response) {
+  const body = await readBody(request);
+  if (!body) return errorResponse(response, 400, 'INVALID_REQUEST', 'Request body is required.');
+  let parsed;
+  try { parsed = JSON.parse(body); } catch {
+    return errorResponse(response, 400, 'INVALID_REQUEST', 'Invalid JSON.');
+  }
+  if (!parsed.path || typeof parsed.path !== 'string') {
+    return errorResponse(response, 400, 'INVALID_REQUEST', 'path is required.');
+  }
+  const result = await runBatFile(parsed.path);
+  if (result.status !== 200) return errorResponse(response, result.status, result.code, result.message);
+  json(response, 200, result.data);
+}
 
 export async function handleRename(request, response) {
   const body = await readBody(request);
